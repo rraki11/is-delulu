@@ -124,7 +124,7 @@ export const NavigationTabBar: React.FC<NavigationTabBarProps> = ({
                 background: 'transparent',
                 color: isActive
                   ? 'var(--wallpaper-accent-foreground, var(--text-on-accent, #141310))'
-                  : '#8E919A',
+                  : 'var(--text-secondary)',
                 padding: 0,
                 WebkitTapHighlightColor: 'transparent'
               }}
@@ -137,9 +137,10 @@ export const NavigationTabBar: React.FC<NavigationTabBarProps> = ({
                     position: 'absolute',
                     inset: 0,
                     borderRadius: '9999px',
-                    background: 'var(--wallpaper-accent-primary, var(--hitodama-accent, #D7B56D))',
+                    background:
+                      'var(--accent-pill-bg, var(--wallpaper-accent-primary, var(--hitodama-accent, #D7B56D)))',
                     boxShadow:
-                      '0 2px 8px rgba(0, 0, 0, 0.28), 0 0 10px var(--wallpaper-accent-glow, rgba(215, 181, 109, 0.2))',
+                      'var(--accent-pill-shadow, 0 2px 8px rgba(0, 0, 0, 0.28), 0 0 12px var(--wallpaper-accent-glow, rgba(215, 181, 109, 0.2)))',
                     zIndex: 1
                   }}
                   transition={{

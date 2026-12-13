@@ -25,18 +25,18 @@ export const WINDOW_CONFIG = {
 // Hitodama adaptive morphology dimensions per active tab (z)
 export const HITODAMA_TAB_DIMENSIONS: Record<ExpandedTab, { width: number; height: number }> = {
   controls: { width: 768, height: 468 },
-  today: { width: 880, height: 442 },
-  stats: { width: 880, height: 350 },
-  clipboard: { width: 880, height: 446 },
+  today: { width: 880, height: 500 },
+  stats: { width: 880, height: 420 },
+  clipboard: { width: 880, height: 506 },
   apps: { width: 720, height: 638 },
   wallpaper: { width: 1040, height: 404 },
-  power: { width: 640, height: 236 },
+  power: { width: 700, height: 472 },
   music: { width: 380, height: 150 },
   settings: { width: 640, height: 440 },
   // Backward compatibility mappings for older tabs
   launcher: { width: 720, height: 638 },
-  calendar: { width: 880, height: 442 },
-  system: { width: 880, height: 350 },
+  calendar: { width: 880, height: 500 },
+  system: { width: 880, height: 420 },
   media: { width: 768, height: 468 },
   routines: { width: 1040, height: 404 }
 }

@@ -1,39 +1,136 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react'
-import { motion } from 'motion/react'
+import { motion, AnimatePresence } from 'motion/react'
 import {
   Wifi,
+  WifiOff,
   Bluetooth,
   Volume2,
   VolumeX,
   Moon,
   Sun,
+  Leaf,
   ChevronRight,
-  SkipBack,
-  Play,
-  Pause,
-  SkipForward
+  ArrowLeft,
+  Lock,
+  RefreshCw,
+  ExternalLink,
+  Check
 } from 'lucide-react'
 import { useIslandStore } from '../../store/useIslandStore'
-import { HITODAMA_EASING } from '../../shared'
+import { MediaPlayerCard } from './MediaPlayerCard'
+import {
+  HITODAMA_EASING,
+  QuickSettingsState,
+  WifiNetworkItem,
+  BluetoothDeviceItem,
+  AudioOutputDeviceItem
+} from '../../shared'
+
+type ActiveSubpanel = 'none' | 'wifi' | 'bluetooth' | 'audio'
 
 export const ControlsWidget: React.FC = () => {
-  const { mediaState, theme, setTheme } = useIslandStore()
-  const [wifiActive, setWifiActive] = useState(true)
-  const [bluetoothActive, setBluetoothActive] = useState(false)
-  const [nightLightActive, setNightLightActive] = useState(false)
+  const mediaState = useIslandStore((s) => s.mediaState)
+  const setMediaState = useIslandStore((s) => s.setMediaState)
+  const theme = useIslandStore((s) => s.theme)
+  const setTheme = useIslandStore((s) => s.setTheme)
+  const quickSettingsState = useIslandStore((s) => s.quickSettingsState)
+  const setQuickSettingsState = useIslandStore((s) => s.setQuickSettingsState)
+  const themeRef = useRef(theme)
+  themeRef.current = theme
+  const isMountedRef = useRef(true)
+  const pendingTimersRef = useRef<Set<NodeJS.Timeout>>(new Set())
 
-  const isPlaying = mediaState?.isPlaying ?? false
-  const title = mediaState?.title && mediaState.title !== 'No media active'
-    ? mediaState.title
-    : 'lofi beats to study and relax'
-  const artist = mediaState?.artist && mediaState.artist !== 'Desktop Audio Idle'
-    ? mediaState.artist
-    : 'lofi radio'
+  const scheduleSafeTimeout = useCallback((fn: () => void, ms: number) => {
+    const id = setTimeout(() => {
+      pendingTimersRef.current.delete(id)
+      if (isMountedRef.current) fn()
+    }, ms)
+    pendingTimersRef.current.add(id)
+  }, [])
 
-  const serverVolume = mediaState?.volume ?? 75
-  const isMuted = (mediaState?.isMuted ?? false) || serverVolume === 0
-  const durationSec = mediaState?.durationSec ?? 3735
-  const positionSec = mediaState?.positionSec ?? 57
+  // Live Windows 11 Quick Settings State - initialize with store cache or safe Off defaults
+  const [qsState, setQsState] = useState<QuickSettingsState>(
+    () =>
+      quickSettingsState || {
+        wifi: {
+          enabled: false,
+          connected: false,
+          ssid: null,
+          signal: 0,
+          status: 'Off',
+          hasAdapter: true
+        },
+        bluetooth: {
+          enabled: false,
+          hasHardware: true,
+          status: 'Off',
+          connectedDevice: null
+        },
+        audio: {
+          defaultOutputName: 'Speakers',
+          masterVolume: 75,
+          isMuted: false
+        },
+        darkMode: {
+          enabled: theme === 'dark',
+          appsUseLightTheme: theme === 'dark' ? 0 : 1,
+          systemUsesLightTheme: theme === 'dark' ? 0 : 1
+        },
+        energySaver: {
+          enabled: false,
+          supported: true,
+          batteryPercent: 100,
+          isPluggedIn: true
+        },
+        timestamp: 0
+      }
+  )
+
+  // Keep qsState synchronized with global island store
+  useEffect(() => {
+    if (quickSettingsState) {
+      setQsState(quickSettingsState)
+    }
+  }, [quickSettingsState])
+
+  // Pending action locks to eliminate race conditions
+  const isThemeTogglingRef = useRef(false)
+  const [isThemeToggling, setIsThemeToggling] = useState(false)
+  const isWifiTogglingRef = useRef(false)
+  const [isWifiToggling, setIsWifiToggling] = useState(false)
+  const isBtTogglingRef = useRef(false)
+  const [isBtToggling, setIsBtToggling] = useState(false)
+  const isEnergySaverTogglingRef = useRef(false)
+  const [isEnergySaverToggling, setIsEnergySaverToggling] = useState(false)
+  const [switchingAudioId, setSwitchingAudioId] = useState<string | null>(null)
+
+  // Subpanel state
+  const [activeSubpanel, setActiveSubpanel] = useState<ActiveSubpanel>('none')
+  const [wifiNetworks, setWifiNetworks] = useState<WifiNetworkItem[]>([])
+  const [isLoadingNetworks, setIsLoadingNetworks] = useState(false)
+  const [selectedNetwork, setSelectedNetwork] = useState<string | null>(null)
+  const [wifiPassword, setWifiPassword] = useState<string>('')
+  const [wifiConnectStatus, setWifiConnectStatus] = useState<string | null>(null)
+
+  const [btDevices, setBtDevices] = useState<BluetoothDeviceItem[]>([])
+  const [isLoadingBt, setIsLoadingBt] = useState(false)
+
+  const [audioOutputs, setAudioOutputs] = useState<AudioOutputDeviceItem[]>([])
+  const [isLoadingAudio, setIsLoadingAudio] = useState(false)
+
+  // Media Player State (real active source state without fabricated defaults)
+  const activeMediaSource =
+    mediaState?.sources?.find((s) => s.id === mediaState?.activeSessionId) ??
+    mediaState?.sources?.[0] ??
+    null
+  const serverVolume = mediaState?.volume ?? qsState.audio.masterVolume ?? 75
+  const isMuted = (mediaState?.isMuted ?? qsState.audio.isMuted) || serverVolume === 0
+  const durationSec = mediaState?.hasSession
+    ? activeMediaSource?.durationSec ?? mediaState?.durationSec ?? 0
+    : 0
+  const positionSec = mediaState?.hasSession
+    ? activeMediaSource?.positionSec ?? mediaState?.positionSec ?? 0
+    : 0
 
   // Local optimistic volume for zero-latency slider updates during wheel/drag
   const [localVolume, setLocalVolume] = useState<number>(serverVolume)
@@ -51,6 +148,58 @@ export const ControlsWidget: React.FC = () => {
 
   // Keep synchronous ref aligned with localVolume state
   localVolumeRef.current = localVolume
+
+  // 1. Initial State Fetch and Live Subscription
+  useEffect(() => {
+    isMountedRef.current = true
+    const timers = pendingTimersRef.current
+
+    const fetchInitial = async () => {
+      try {
+        if (window.isDelulu?.getQuickSettingsState) {
+          const state = await window.isDelulu.getQuickSettingsState()
+          if (isMountedRef.current && state) {
+            setQsState(state)
+            setQuickSettingsState(state)
+            if (typeof state.darkMode?.enabled === 'boolean') {
+              const intended = state.darkMode.enabled ? 'dark' : 'light'
+              if (intended !== themeRef.current) setTheme(intended)
+            }
+          }
+        }
+      } catch (err) {
+        console.warn('[ControlsWidget] Initial QS fetch failed:', err)
+      }
+    }
+
+    fetchInitial()
+
+    return () => {
+      isMountedRef.current = false
+      for (const id of timers) clearTimeout(id)
+      timers.clear()
+      if (dispatchTimerRef.current) {
+        clearTimeout(dispatchTimerRef.current)
+        dispatchTimerRef.current = null
+      }
+    }
+  }, [setTheme, setQuickSettingsState])
+
+  // Sync live Quick Settings state updates from shared Zustand store (single IPC listener in App.tsx)
+  useEffect(() => {
+    if (!quickSettingsState) return
+    setQsState((prev) => ({
+      ...quickSettingsState,
+      darkMode: isThemeTogglingRef.current ? prev.darkMode : quickSettingsState.darkMode,
+      bluetooth: isBtTogglingRef.current ? prev.bluetooth : quickSettingsState.bluetooth,
+      wifi: isWifiTogglingRef.current ? prev.wifi : quickSettingsState.wifi,
+      energySaver: isEnergySaverTogglingRef.current ? prev.energySaver : quickSettingsState.energySaver
+    }))
+    if (!isThemeTogglingRef.current && typeof quickSettingsState.darkMode?.enabled === 'boolean') {
+      const intended = quickSettingsState.darkMode.enabled ? 'dark' : 'light'
+      if (intended !== themeRef.current) setTheme(intended)
+    }
+  }, [quickSettingsState, setTheme])
 
   // Synchronize with external Windows volume changes when idle
   useEffect(() => {
@@ -88,13 +237,16 @@ export const ControlsWidget: React.FC = () => {
         console.error('[ControlsWidget] Failed to set master volume:', err)
       } finally {
         isDispatchingRef.current = false
-        if (pendingVolumeRef.current !== null && pendingVolumeRef.current !== lastSentVolumeRef.current) {
+        if (
+          pendingVolumeRef.current !== null &&
+          pendingVolumeRef.current !== lastSentVolumeRef.current
+        ) {
           scheduleVolumeDispatch()
         } else {
           pendingVolumeRef.current = null
         }
       }
-    }, 30) // 30ms throttling window ensures smooth rapid wheel input without saturating IPC
+    }, 30)
   }, [])
 
   useEffect(() => {
@@ -157,7 +309,6 @@ export const ControlsWidget: React.FC = () => {
     if (!sliderEl) return
 
     const handleNativeWheel = (e: WheelEvent) => {
-      // Must preventDefault on native non-passive wheel event to stop browser scroll-chaining to ancestor containers
       e.preventDefault()
       e.stopPropagation()
       if (typeof e.stopImmediatePropagation === 'function') {
@@ -174,7 +325,6 @@ export const ControlsWidget: React.FC = () => {
 
   // Mouse wheel and trackpad scroll handler (React synthetic event fallback)
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    // Prevent scrolling parent containers or island auto-hide triggers
     e.preventDefault()
     e.stopPropagation()
     handleWheelLogic(e.deltaY)
@@ -244,7 +394,7 @@ export const ControlsWidget: React.FC = () => {
     }
     e.preventDefault()
     e.stopPropagation()
-    applyVolume(localVolume + delta)
+    applyVolume(localVolumeRef.current + delta)
   }
 
   const formatTime = (sec: number): string => {
@@ -253,64 +403,425 @@ export const ControlsWidget: React.FC = () => {
     return `${m}:${s}`
   }
 
-  const handleToggleWifi = async (): Promise<void> => {
-    setWifiActive(!wifiActive)
-    if (window.isDelulu?.openQuickSetting) {
-      await window.isDelulu.openQuickSetting('wifi')
+  // ── Actions & Subpanel Loaders ─────────────────────────────────────────────
+
+  const loadWifiNetworks = useCallback(async () => {
+    setIsLoadingNetworks(true)
+    try {
+      if (window.isDelulu?.getWifiNetworks) {
+        const nets = await window.isDelulu.getWifiNetworks()
+        if (isMountedRef.current) setWifiNetworks(nets || [])
+      }
+    } catch (err) {
+      console.warn('[ControlsWidget] getWifiNetworks failed:', err)
+    } finally {
+      if (isMountedRef.current) setIsLoadingNetworks(false)
+    }
+  }, [])
+
+  const loadBluetoothDevices = useCallback(async () => {
+    setIsLoadingBt(true)
+    try {
+      if (window.isDelulu?.getBluetoothDevices) {
+        const devs = await window.isDelulu.getBluetoothDevices()
+        if (isMountedRef.current) setBtDevices(devs || [])
+      }
+    } catch (err) {
+      console.warn('[ControlsWidget] getBluetoothDevices failed:', err)
+    } finally {
+      if (isMountedRef.current) setIsLoadingBt(false)
+    }
+  }, [])
+
+  const loadAudioOutputs = useCallback(async () => {
+    setIsLoadingAudio(true)
+    try {
+      if (window.isDelulu?.getAudioOutputsList) {
+        const outs = await window.isDelulu.getAudioOutputsList()
+        if (isMountedRef.current) setAudioOutputs(outs || [])
+      }
+    } catch (err) {
+      console.warn('[ControlsWidget] getAudioOutputsList failed:', err)
+    } finally {
+      if (isMountedRef.current) setIsLoadingAudio(false)
+    }
+  }, [])
+
+  const handleSelectAudioOutput = async (deviceId: string) => {
+    if (switchingAudioId) return
+    setSwitchingAudioId(deviceId)
+
+    // Optimistically select in local list
+    setAudioOutputs((prev) =>
+      prev.map((o) => ({
+        ...o,
+        isDefault: o.id === deviceId
+      }))
+    )
+
+    try {
+      if (window.isDelulu?.setAudioOutputDevice) {
+        await window.isDelulu.setAudioOutputDevice(deviceId)
+        await loadAudioOutputs()
+        if (window.isDelulu?.getQuickSettingsState) {
+          const updated = await window.isDelulu.getQuickSettingsState()
+          if (isMountedRef.current && updated) {
+            setQsState(updated)
+            setQuickSettingsState(updated)
+          }
+        }
+      }
+    } catch (err) {
+      console.warn('[ControlsWidget] setAudioOutputDevice failed:', err)
+    } finally {
+      if (isMountedRef.current) setSwitchingAudioId(null)
     }
   }
 
-  const handleToggleBluetooth = async (): Promise<void> => {
-    setBluetoothActive(!bluetoothActive)
-    if (window.isDelulu?.openQuickSetting) {
-      await window.isDelulu.openQuickSetting('bluetooth')
+  const handleOpenWifiPanel = (e?: React.MouseEvent) => {
+    if (e) e.stopPropagation()
+    setActiveSubpanel('wifi')
+    if (window.isDelulu?.getQuickSettingsState) {
+      window.isDelulu
+        .getQuickSettingsState()
+        .then((state) => {
+          if (isMountedRef.current && state) {
+            setQsState(state)
+            setQuickSettingsState(state)
+          }
+        })
+        .catch(() => {})
+    }
+    loadWifiNetworks()
+  }
+
+  const handleOpenBluetoothPanel = (e?: React.MouseEvent) => {
+    if (e) e.stopPropagation()
+    setActiveSubpanel('bluetooth')
+    loadBluetoothDevices()
+  }
+
+  const handleOpenAudioPanel = (e?: React.MouseEvent) => {
+    if (e) e.stopPropagation()
+    setActiveSubpanel('audio')
+    loadAudioOutputs()
+  }
+
+  const handleToggleWifiPower = async (e?: React.MouseEvent) => {
+    if (e) e.stopPropagation()
+    if (isWifiTogglingRef.current) return
+    isWifiTogglingRef.current = true
+    setIsWifiToggling(true)
+
+    const targetWifi = !qsState.wifi.enabled
+    const optimisticNext: QuickSettingsState = {
+      ...qsState,
+      wifi: {
+        ...qsState.wifi,
+        enabled: targetWifi,
+        status: targetWifi ? (qsState.wifi.connected ? 'Connected' : 'Not connected') : 'Off',
+        connected: targetWifi ? qsState.wifi.connected : false,
+        ssid: targetWifi ? qsState.wifi.ssid : null,
+        signal: targetWifi ? qsState.wifi.signal : 0
+      }
+    }
+    setQsState(optimisticNext)
+    setQuickSettingsState(optimisticNext)
+
+    try {
+      if (window.isDelulu?.toggleQuickSettingAction) {
+        const updated = await window.isDelulu.toggleQuickSettingAction('wifi', targetWifi)
+        if (isMountedRef.current && updated) {
+          setQsState(updated)
+          setQuickSettingsState(updated)
+        }
+        if (isMountedRef.current && activeSubpanel === 'wifi') loadWifiNetworks()
+      }
+    } catch (err) {
+      console.warn('[ControlsWidget] Wi-Fi toggle failed:', err)
+    } finally {
+      scheduleSafeTimeout(() => {
+        isWifiTogglingRef.current = false
+        setIsWifiToggling(false)
+      }, 500)
     }
   }
 
-  const handleOpenAudio = async (): Promise<void> => {
-    if (window.isDelulu?.openQuickSetting) {
-      await window.isDelulu.openQuickSetting('audio')
+  const handleToggleBluetoothPower = async (e?: React.MouseEvent) => {
+    if (e) e.stopPropagation()
+    if (isBtTogglingRef.current) return
+    isBtTogglingRef.current = true
+    setIsBtToggling(true)
+
+    const targetBt = !qsState.bluetooth.enabled
+    const optimisticNext: QuickSettingsState = {
+      ...qsState,
+      bluetooth: {
+        ...qsState.bluetooth,
+        enabled: targetBt,
+        status: targetBt ? 'On' : 'Off'
+      }
+    }
+    setQsState(optimisticNext)
+    setQuickSettingsState(optimisticNext)
+
+    try {
+      if (window.isDelulu?.toggleQuickSettingAction) {
+        const updated = await window.isDelulu.toggleQuickSettingAction('bluetooth', targetBt)
+        if (isMountedRef.current && updated) {
+          setQsState(updated)
+          setQuickSettingsState(updated)
+        }
+        if (isMountedRef.current && activeSubpanel === 'bluetooth') loadBluetoothDevices()
+      }
+    } catch (err) {
+      console.warn('[ControlsWidget] Bluetooth toggle failed:', err)
+    } finally {
+      scheduleSafeTimeout(() => {
+        isBtTogglingRef.current = false
+        setIsBtToggling(false)
+      }, 500)
     }
   }
 
-  const handleToggleNightLight = async (): Promise<void> => {
-    setNightLightActive(!nightLightActive)
-    if (window.isDelulu?.openQuickSetting) {
-      await window.isDelulu.openQuickSetting('nightlight')
+  const handleToggleDarkMode = async (e?: React.MouseEvent) => {
+    if (e) e.stopPropagation()
+    if (isThemeTogglingRef.current) return
+    isThemeTogglingRef.current = true
+    setIsThemeToggling(true)
+
+    const targetDarkMode = !qsState.darkMode.enabled
+    const nextTheme = targetDarkMode ? 'dark' : 'light'
+
+    const optimisticNext: QuickSettingsState = {
+      ...qsState,
+      darkMode: {
+        ...qsState.darkMode,
+        enabled: targetDarkMode,
+        appsUseLightTheme: targetDarkMode ? 0 : 1,
+        systemUsesLightTheme: targetDarkMode ? 0 : 1
+      }
+    }
+    setQsState(optimisticNext)
+    setQuickSettingsState(optimisticNext)
+    setTheme(nextTheme)
+
+    try {
+      if (window.isDelulu?.toggleQuickSettingAction) {
+        const updated = await window.isDelulu.toggleQuickSettingAction('darkmode', targetDarkMode)
+        if (isMountedRef.current && updated) {
+          setQsState(updated)
+          setQuickSettingsState(updated)
+          const confirmed = updated.darkMode.enabled ? 'dark' : 'light'
+          setTheme(confirmed)
+        }
+      } else if (window.isDelulu?.updatePreferences) {
+        await window.isDelulu.updatePreferences({ appearance: nextTheme })
+      }
+    } catch (err) {
+      console.warn('[ControlsWidget] Dark Mode toggle failed:', err)
+    } finally {
+      scheduleSafeTimeout(() => {
+        isThemeTogglingRef.current = false
+        setIsThemeToggling(false)
+      }, 350)
     }
   }
 
-  const handleToggleDarkMode = (): void => {
-    const next = theme === 'dark' ? 'light' : 'dark'
-    setTheme(next)
-    if (window.isDelulu?.updatePreferences) {
-      window.isDelulu.updatePreferences({ appearance: next })
+  const handleToggleEnergySaver = async (e?: React.MouseEvent) => {
+    if (e) e.stopPropagation()
+    if (isEnergySaverTogglingRef.current) return
+    isEnergySaverTogglingRef.current = true
+    setIsEnergySaverToggling(true)
+
+    const targetES = !qsState.energySaver.enabled
+    const optimisticNext: QuickSettingsState = {
+      ...qsState,
+      energySaver: {
+        ...qsState.energySaver,
+        enabled: targetES
+      }
+    }
+    setQsState(optimisticNext)
+    setQuickSettingsState(optimisticNext)
+
+    try {
+      if (window.isDelulu?.toggleQuickSettingAction) {
+        const updated = await window.isDelulu.toggleQuickSettingAction('energysaver', targetES)
+        if (isMountedRef.current && updated) {
+          setQsState(updated)
+          setQuickSettingsState(updated)
+        }
+      }
+    } catch (err) {
+      console.warn('[ControlsWidget] Energy Saver toggle failed:', err)
+    } finally {
+      scheduleSafeTimeout(() => {
+        isEnergySaverTogglingRef.current = false
+        setIsEnergySaverToggling(false)
+      }, 350)
     }
   }
 
-  const handleVolumeChange = async (e: React.MouseEvent<HTMLDivElement>): Promise<void> => {
-    const rect = e.currentTarget.getBoundingClientRect()
-    const clickX = e.clientX - rect.left
-    const newPercent = Math.max(0, Math.min(100, Math.round((clickX / rect.width) * 100)))
-    if (window.isDelulu?.setMasterVolume) {
-      await window.isDelulu.setMasterVolume(newPercent)
-    } else if (window.isDelulu?.controlMedia) {
-      await window.isDelulu.controlMedia('volume', newPercent)
+  const handleDisconnectWifi = async (e: React.MouseEvent) => {
+    e.stopPropagation()
+    try {
+      if (window.isDelulu?.disconnectWifi) {
+        await window.isDelulu.disconnectWifi()
+        if (window.isDelulu?.getQuickSettingsState) {
+          const state = await window.isDelulu.getQuickSettingsState()
+          if (isMountedRef.current && state) {
+            setQsState(state)
+            setQuickSettingsState(state)
+          }
+        }
+        if (isMountedRef.current) loadWifiNetworks()
+      }
+    } catch (err) {
+      console.warn('[ControlsWidget] disconnectWifi failed:', err)
     }
   }
 
-  const handleMediaControl = async (action: 'prev' | 'toggle' | 'next'): Promise<void> => {
-    if (window.isDelulu?.controlMedia) {
-      await window.isDelulu.controlMedia(action)
+  const handleConnectWifi = async (ssid: string) => {
+    setWifiConnectStatus('Connecting...')
+    try {
+      if (window.isDelulu?.connectWifi) {
+        const res = await window.isDelulu.connectWifi(ssid, wifiPassword || undefined)
+        if (!isMountedRef.current) return
+        if (res.success) {
+          setWifiConnectStatus('Connected!')
+          setWifiPassword('')
+          setSelectedNetwork(null)
+          if (window.isDelulu?.getQuickSettingsState) {
+            const state = await window.isDelulu.getQuickSettingsState()
+            if (isMountedRef.current && state) {
+              setQsState(state)
+              setQuickSettingsState(state)
+            }
+          }
+          if (isMountedRef.current) loadWifiNetworks()
+        } else {
+          setWifiConnectStatus(res.message || 'Connection failed')
+        }
+      }
+    } catch {
+      if (isMountedRef.current) setWifiConnectStatus('Failed to connect')
     }
   }
+
+  const handleMediaControl = async (
+    action: 'prev' | 'toggle' | 'next' | 'seek',
+    value?: number
+  ): Promise<void> => {
+    try {
+      if (window.isDelulu?.controlMedia) {
+        const targetId = activeMediaSource?.id || mediaState?.activeSessionId
+        const updated = await window.isDelulu.controlMedia(
+          action,
+          value,
+          targetId,
+          activeMediaSource?.processId
+        )
+        if (isMountedRef.current && updated) {
+          setMediaState(updated)
+        }
+      }
+    } catch (err) {
+      console.warn('[ControlsWidget] controlMedia failed:', err)
+    }
+  }
+
+  const handleSelectMediaSource = async (sessionId: string): Promise<void> => {
+    try {
+      if (window.isDelulu?.selectMediaSource) {
+        const updated = await window.isDelulu.selectMediaSource(sessionId)
+        if (isMountedRef.current && updated) {
+          setMediaState(updated)
+        }
+      } else if (window.isDelulu?.controlMedia) {
+        const updated = await window.isDelulu.controlMedia('select-session', undefined, sessionId)
+        if (isMountedRef.current && updated) {
+          setMediaState(updated)
+        }
+      }
+    } catch (err) {
+      console.warn('[ControlsWidget] selectMediaSource failed:', err)
+    }
+  }
+
+  // ── Render Subpanels ─────────────────────────────────────────────────────────
+
+  const activeConnectedSSID =
+    qsState.wifi.enabled && (qsState.wifi.connected || qsState.wifi.status === 'Connected')
+      ? qsState.wifi.ssid || wifiNetworks.find((n) => n.isConnected)?.ssid || null
+      : null
+
+  const activeConnectedSignal =
+    qsState.wifi.signal > 0
+      ? qsState.wifi.signal
+      : wifiNetworks.find((n) => n.ssid === activeConnectedSSID)?.signal ?? 80
+
+  const lastWifiDiagSigRef = useRef<string>('')
+  useEffect(() => {
+    if (qsState.wifi) {
+      const sig = `${qsState.wifi.enabled}|${qsState.wifi.status}|${qsState.wifi.connected}|${activeConnectedSSID || ''}`
+      if (sig !== lastWifiDiagSigRef.current) {
+        lastWifiDiagSigRef.current = sig
+        console.log(
+          `[ControlsWidget:WiFi:Diag] Render State -> Enabled: ${qsState.wifi.enabled}, Status: ${qsState.wifi.status}, Connected: ${qsState.wifi.connected}, SSID: ${qsState.wifi.ssid || '(none)'}, Signal: ${qsState.wifi.signal}%, ActiveConnectedSSID: ${activeConnectedSSID || '(none)'}`
+        )
+      }
+    }
+  }, [qsState.wifi, activeConnectedSSID])
+
+  const renderSubpanelHeader = (title: string) => (
+    <div
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        padding: '2px 0 10px 0',
+        borderBottom: '1px solid var(--divider-subtle)',
+        marginBottom: '10px'
+      }}
+    >
+      <button
+        onClick={() => {
+          setActiveSubpanel('none')
+          setSelectedNetwork(null)
+          setWifiConnectStatus(null)
+        }}
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: '6px',
+          background: 'none',
+          border: 'none',
+          color: 'var(--text-accent, var(--hitodama-accent, #D7B56D))',
+          fontSize: '12px',
+          fontWeight: 600,
+          cursor: 'pointer',
+          padding: '4px 6px',
+          borderRadius: '6px'
+        }}
+      >
+        <ArrowLeft size={14} />
+        <span>Back</span>
+      </button>
+
+      <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text-primary)' }}>{title}</span>
+
+      <div style={{ width: '48px' }} />
+    </div>
+  )
 
   return (
     <div
       style={{
+        position: 'relative',
         display: 'flex',
         flexDirection: 'column',
-        gap: '12px',
+        gap: '10px',
         width: '100%',
         maxWidth: '724px',
         margin: '0 auto',
@@ -319,216 +830,977 @@ export const ControlsWidget: React.FC = () => {
         boxSizing: 'border-box'
       }}
     >
-      {/* â”€â”€ Row 1 Tiles: Wi-Fi, Bluetooth, Audio â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */}
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(3, 1fr)',
-          gap: '10px'
-        }}
-      >
-        {/* Wi-Fi Tile */}
-        <motion.div
-          onClick={handleToggleWifi}
-          style={{
-            height: '56px',
-            borderRadius: '14px',
-            padding: '10px 14px',
-            backgroundColor: wifiActive ? 'var(--hitodama-accent, #D7B56D)' : '#1C1C1E',
-            color: wifiActive ? '#141310' : '#F4F5F7',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            cursor: 'pointer',
-            boxSizing: 'border-box'
-          }}
-          whileHover={{ scale: 1.01 }}
-          whileTap={{ scale: 0.98 }}
-          transition={{ duration: 0.16, ease: HITODAMA_EASING }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <Wifi size={18} strokeWidth={2.2} />
-            <div style={{ display: 'flex', flexDirection: 'column' }}>
-              <span style={{ fontSize: '12px', fontWeight: 600 }}>Wi-Fi</span>
-              <span
-                style={{
-                  fontSize: '11px',
-                  color: wifiActive ? 'rgba(20, 19, 16, 0.75)' : '#8E919A',
-                  fontWeight: 500
-                }}
-              >
-                {wifiActive ? 'Home 5G' : 'Disconnected'}
-              </span>
+      <AnimatePresence mode="wait">
+        {/* ── Subpanel: Wi-Fi ──────────────────────────────────────────────── */}
+        {activeSubpanel === 'wifi' && (
+          <motion.div
+            key="subpanel-wifi"
+            initial={{ opacity: 0, x: 20 }}
+            animate={{ opacity: 1, x: 0 }}
+            exit={{ opacity: 0, x: -20 }}
+            transition={{ duration: 0.18, ease: HITODAMA_EASING }}
+            style={{
+              background: 'var(--surface-glass)',
+              border: '1px solid var(--surface-glass-border)',
+              boxShadow: 'var(--surface-glass-shadow)',
+              borderRadius: '16px',
+              clipPath: 'inset(0 round 16px)',
+              isolation: 'isolate',
+              padding: '12px 14px',
+              height: '210px',
+              maxHeight: '210px',
+              display: 'flex',
+              flexDirection: 'column',
+              boxSizing: 'border-box',
+              overflow: 'hidden',
+              flexShrink: 0
+            }}
+          >
+            <div style={{ flexShrink: 0 }}>
+              {renderSubpanelHeader('Wi-Fi Networks')}
             </div>
-          </div>
-          <ChevronRight
-            size={14}
-            style={{ opacity: wifiActive ? 0.8 : 0.4 }}
-          />
-        </motion.div>
 
-        {/* Bluetooth Tile */}
-        <motion.div
-          onClick={handleToggleBluetooth}
-          style={{
-            height: '56px',
-            borderRadius: '14px',
-            padding: '10px 14px',
-            backgroundColor: bluetoothActive ? 'var(--hitodama-accent, #D7B56D)' : '#1C1C1E',
-            color: bluetoothActive ? '#141310' : '#F4F5F7',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            cursor: 'pointer',
-            boxSizing: 'border-box'
-          }}
-          whileHover={{ scale: 1.01 }}
-          whileTap={{ scale: 0.98 }}
-          transition={{ duration: 0.16, ease: HITODAMA_EASING }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <Bluetooth size={18} strokeWidth={2.2} />
-            <div style={{ display: 'flex', flexDirection: 'column' }}>
-              <span style={{ fontSize: '12px', fontWeight: 600 }}>Bluetooth</span>
-              <span
-                style={{
-                  fontSize: '11px',
-                  color: bluetoothActive ? 'rgba(20, 19, 16, 0.75)' : '#8E919A',
-                  fontWeight: 500
-                }}
-              >
-                {bluetoothActive ? 'Connected' : 'Off'}
-              </span>
-            </div>
-          </div>
-          <ChevronRight
-            size={14}
-            style={{ opacity: bluetoothActive ? 0.8 : 0.4 }}
-          />
-        </motion.div>
-
-        {/* Audio Output Tile */}
-        <motion.div
-          onClick={handleOpenAudio}
-          style={{
-            height: '56px',
-            borderRadius: '14px',
-            padding: '10px 14px',
-            backgroundColor: 'var(--hitodama-accent, #D7B56D)',
-            color: '#141310',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            cursor: 'pointer',
-            boxSizing: 'border-box'
-          }}
-          whileHover={{ scale: 1.01 }}
-          whileTap={{ scale: 0.98 }}
-          transition={{ duration: 0.16, ease: HITODAMA_EASING }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <Volume2 size={18} strokeWidth={2.2} />
-            <div style={{ display: 'flex', flexDirection: 'column' }}>
-              <span style={{ fontSize: '12px', fontWeight: 600 }}>Audio</span>
-              <span
-                style={{
-                  fontSize: '11px',
-                  color: 'rgba(20, 19, 16, 0.75)',
-                  fontWeight: 500
-                }}
-              >
-                Speakers
-              </span>
-            </div>
-          </div>
-          <ChevronRight size={14} style={{ opacity: 0.8 }} />
-        </motion.div>
-      </div>
-
-      {/* â”€â”€ Row 2 Tiles: Night Light, Dark Mode â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */}
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: '1fr 1fr',
-          gap: '10px'
-        }}
-      >
-        {/* Night Light */}
-        <motion.div
-          onClick={handleToggleNightLight}
-          style={{
-            height: '56px',
-            borderRadius: '14px',
-            padding: '10px 16px',
-            backgroundColor: nightLightActive ? 'var(--hitodama-accent, #D7B56D)' : '#1C1C1E',
-            color: nightLightActive ? '#141310' : '#F4F5F7',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            cursor: 'pointer',
-            boxSizing: 'border-box'
-          }}
-          whileHover={{ scale: 1.01 }}
-          whileTap={{ scale: 0.98 }}
-          transition={{ duration: 0.16, ease: HITODAMA_EASING }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <Moon size={18} strokeWidth={2.2} />
-            <div style={{ display: 'flex', flexDirection: 'column' }}>
-              <span style={{ fontSize: '12px', fontWeight: 600 }}>Night Light</span>
-              <span
-                style={{
-                  fontSize: '11px',
-                  color: nightLightActive ? 'rgba(20, 19, 16, 0.75)' : '#8E919A',
-                  fontWeight: 500
-                }}
-              >
-                {nightLightActive ? 'On' : 'Off'}
-              </span>
-            </div>
-          </div>
-          <ChevronRight
-            size={14}
-            style={{ opacity: nightLightActive ? 0.8 : 0.4 }}
-          />
-        </motion.div>
-
-        {/* Dark Mode */}
-        <motion.div
-          onClick={handleToggleDarkMode}
-          style={{
-            height: '56px',
-            borderRadius: '14px',
-            padding: '10px 16px',
-            backgroundColor: theme === 'dark' ? 'var(--hitodama-accent, #D7B56D)' : '#1C1C1E',
-            color: theme === 'dark' ? '#141310' : '#F4F5F7',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '10px',
-            cursor: 'pointer',
-            boxSizing: 'border-box'
-          }}
-          whileHover={{ scale: 1.01 }}
-          whileTap={{ scale: 0.98 }}
-          transition={{ duration: 0.16, ease: HITODAMA_EASING }}
-        >
-          {theme === 'dark' ? <Moon size={18} strokeWidth={2.2} /> : <Sun size={18} strokeWidth={2.2} />}
-          <div style={{ display: 'flex', flexDirection: 'column' }}>
-            <span style={{ fontSize: '12px', fontWeight: 600 }}>Dark mode</span>
-            <span
+            {/* Wi-Fi Radio Toggle Row */}
+            <div
               style={{
-                fontSize: '11px',
-                color: theme === 'dark' ? 'rgba(20, 19, 16, 0.75)' : '#8E919A',
-                fontWeight: 500
+                flexShrink: 0,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                padding: '6px 10px',
+                backgroundColor: 'var(--surface-glass-subtle)',
+                border: '1px solid var(--surface-glass-border)',
+                borderRadius: '10px',
+                marginBottom: '8px'
               }}
             >
-              {theme === 'dark' ? 'On' : 'Off'}
-            </span>
-          </div>
-        </motion.div>
-      </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                {qsState.wifi.enabled ? (
+                  <Wifi size={15} color="var(--text-accent, var(--hitodama-accent, #D7B56D))" />
+                ) : (
+                  <WifiOff size={15} color="var(--text-secondary)" />
+                )}
+                <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-primary)' }}>Wi-Fi</span>
+              </div>
+              <button
+                onClick={handleToggleWifiPower}
+                disabled={isWifiToggling}
+                style={{
+                  padding: '3px 10px',
+                  borderRadius: '9999px',
+                  fontSize: '11px',
+                  fontWeight: 600,
+                  background: qsState.wifi.enabled
+                    ? 'var(--surface-active-glass)'
+                    : 'var(--control-chip-bg)',
+                  color: qsState.wifi.enabled ? 'var(--text-accent)' : 'var(--text-secondary)',
+                  border: qsState.wifi.enabled
+                    ? '1px solid var(--surface-active-border)'
+                    : '1px solid var(--surface-glass-border)',
+                  cursor: isWifiToggling ? 'wait' : 'pointer'
+                }}
+              >
+                {qsState.wifi.enabled ? 'On' : 'Off'}
+              </button>
+            </div>
 
-      {/* â”€â”€ Row 3: Master Volume Slider â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */}
+            {/* Network List Area */}
+            <div
+              style={{
+                flex: '1 1 auto',
+                minHeight: 0,
+                overflowY: 'auto',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '6px',
+                paddingRight: '2px'
+              }}
+            >
+              {!qsState.wifi.enabled ? (
+                <div
+                  style={{
+                    padding: '24px 0',
+                    textAlign: 'center',
+                    color: '#8E919A',
+                    fontSize: '12px'
+                  }}
+                >
+                  {isLoadingNetworks && qsState.timestamp === 0
+                    ? 'Checking Wi-Fi status...'
+                    : 'Wi-Fi is turned off. Turn on to scan for nearby networks.'}
+                </div>
+              ) : (
+                <>
+                  {/* Current Connected Network Card */}
+                  {activeConnectedSSID && (
+                    <div
+                      style={{
+                        flexShrink: 0,
+                        padding: '8px 10px',
+                        background: 'var(--surface-active-glass)',
+                        border: '1px solid var(--surface-active-border)',
+                        borderRadius: '10px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        minHeight: '38px',
+                        boxSizing: 'border-box'
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+                        <Check size={15} color="var(--text-accent, var(--hitodama-accent, #D7B56D))" style={{ flexShrink: 0 }} />
+                        <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+                          <span
+                            style={{
+                              fontSize: '12px',
+                              fontWeight: 600,
+                              color: 'var(--text-primary)',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap'
+                            }}
+                          >
+                            {activeConnectedSSID}
+                          </span>
+                          <span style={{ fontSize: '10px', color: 'var(--text-accent, var(--hitodama-accent, #D7B56D))', fontWeight: 500 }}>
+                            Connected • {activeConnectedSignal}%
+                          </span>
+                        </div>
+                      </div>
+                      <button
+                        onClick={handleDisconnectWifi}
+                        style={{
+                          flexShrink: 0,
+                          padding: '3px 9px',
+                          borderRadius: '6px',
+                          fontSize: '11px',
+                          backgroundColor: 'var(--control-chip-bg)',
+                          color: 'var(--text-primary)',
+                          border: '1px solid var(--surface-glass-border)',
+                          cursor: 'pointer'
+                        }}
+                      >
+                        Disconnect
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Available Networks Header */}
+                  <div
+                    style={{
+                      flexShrink: 0,
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      margin: '4px 0 2px 0'
+                    }}
+                  >
+                    <span style={{ fontSize: '11px', color: '#8E919A', fontWeight: 600 }}>
+                      Available Networks
+                    </span>
+                    <button
+                      onClick={loadWifiNetworks}
+                      disabled={isLoadingNetworks}
+                      style={{
+                        background: 'none',
+                        border: 'none',
+                        color: '#8E919A',
+                        cursor: 'pointer',
+                        padding: '2px'
+                      }}
+                      title="Refresh networks"
+                    >
+                      <RefreshCw size={12} className={isLoadingNetworks ? 'spin-anim' : ''} />
+                    </button>
+                  </div>
+
+                  {wifiNetworks
+                    .filter((n) => n.ssid && n.ssid !== activeConnectedSSID && !n.isConnected)
+                    .map((net) => (
+                      <div
+                        key={net.ssid}
+                        style={{
+                          flexShrink: 0,
+                          backgroundColor: 'var(--surface-glass-subtle)',
+                          border: '1px solid var(--surface-glass-border)',
+                          borderRadius: '10px',
+                          overflow: 'hidden',
+                          boxSizing: 'border-box'
+                        }}
+                      >
+                        <div
+                          onClick={() => {
+                            if (net.ssid === activeConnectedSSID || net.isConnected) return
+                            setSelectedNetwork(selectedNetwork === net.ssid ? null : net.ssid)
+                            setWifiPassword('')
+                            setWifiConnectStatus(null)
+                          }}
+                          style={{
+                            minHeight: '38px',
+                            padding: '8px 10px',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            cursor: 'pointer',
+                            boxSizing: 'border-box'
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+                            <Wifi size={14} color="var(--text-secondary)" style={{ flexShrink: 0 }} />
+                            <span
+                              style={{
+                                fontSize: '12px',
+                                color: 'var(--text-primary)',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap'
+                              }}
+                            >
+                              {net.ssid}
+                            </span>
+                          </div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+                            {net.auth !== 'Open' && <Lock size={12} color="var(--text-secondary)" />}
+                            <span style={{ fontSize: '10px', color: 'var(--text-secondary)' }}>{net.signal}%</span>
+                          </div>
+                        </div>
+
+                        {/* Password Entry Dropdown */}
+                        {selectedNetwork === net.ssid && (
+                          <div
+                            style={{
+                              flexShrink: 0,
+                              padding: '8px 10px 10px 10px',
+                              backgroundColor: 'var(--surface-inset)',
+                              borderTop: '1px solid var(--divider-subtle)',
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: '6px',
+                              boxSizing: 'border-box'
+                            }}
+                          >
+                            <input
+                              type="password"
+                              placeholder="Enter network password"
+                              value={wifiPassword}
+                              onChange={(e) => setWifiPassword(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') handleConnectWifi(net.ssid)
+                              }}
+                              style={{
+                                width: '100%',
+                                padding: '6px 8px',
+                                borderRadius: '6px',
+                                border: '1px solid var(--surface-glass-border)',
+                                backgroundColor: 'var(--bg-input)',
+                                color: 'var(--text-primary)',
+                                fontSize: '11px',
+                                outline: 'none',
+                                boxSizing: 'border-box'
+                              }}
+                            />
+                            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '6px' }}>
+                              <button
+                                onClick={() => setSelectedNetwork(null)}
+                                style={{
+                                  padding: '3px 8px',
+                                  borderRadius: '6px',
+                                  fontSize: '11px',
+                                  backgroundColor: 'transparent',
+                                  color: 'var(--text-secondary)',
+                                  border: 'none',
+                                  cursor: 'pointer'
+                                }}
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                onClick={() => handleConnectWifi(net.ssid)}
+                                style={{
+                                  padding: '3px 10px',
+                                  borderRadius: '6px',
+                                  fontSize: '11px',
+                                  fontWeight: 600,
+                                  background: 'var(--accent-pill-bg, var(--hitodama-accent, #D7B56D))',
+                                  color: 'var(--wallpaper-accent-foreground, var(--text-on-accent, #141310))',
+                                  border: 'none',
+                                  cursor: 'pointer'
+                                }}
+                              >
+                                Connect
+                              </button>
+                            </div>
+                            {wifiConnectStatus && (
+                              <span style={{ fontSize: '10px', color: 'var(--text-accent, var(--hitodama-accent, #D7B56D))' }}>
+                                {wifiConnectStatus}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                </>
+              )}
+            </div>
+          </motion.div>
+        )}
+
+        {/* ── Subpanel: Bluetooth ────────────────────────────────────────── */}
+        {activeSubpanel === 'bluetooth' && (
+          <motion.div
+            key="subpanel-bt"
+            initial={{ opacity: 0, x: 20 }}
+            animate={{ opacity: 1, x: 0 }}
+            exit={{ opacity: 0, x: -20 }}
+            transition={{ duration: 0.18, ease: HITODAMA_EASING }}
+            style={{
+              background: 'var(--surface-glass)',
+              border: '1px solid var(--surface-glass-border)',
+              boxShadow: 'var(--surface-glass-shadow)',
+              borderRadius: '16px',
+              clipPath: 'inset(0 round 16px)',
+              isolation: 'isolate',
+              padding: '12px 14px',
+              height: '210px',
+              maxHeight: '210px',
+              display: 'flex',
+              flexDirection: 'column',
+              boxSizing: 'border-box',
+              overflow: 'hidden',
+              flexShrink: 0
+            }}
+          >
+            <div style={{ flexShrink: 0 }}>
+              {renderSubpanelHeader('Bluetooth Devices')}
+            </div>
+
+            {/* Bluetooth Radio Toggle Row */}
+            <div
+              style={{
+                flexShrink: 0,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                padding: '6px 10px',
+                backgroundColor: 'var(--surface-glass-subtle)',
+                border: '1px solid var(--surface-glass-border)',
+                borderRadius: '10px',
+                marginBottom: '8px'
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <Bluetooth
+                  size={15}
+                  color={qsState.bluetooth.enabled ? 'var(--text-accent, var(--hitodama-accent, #D7B56D))' : 'var(--text-secondary)'}
+                />
+                <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-primary)' }}>Bluetooth</span>
+              </div>
+              <button
+                onClick={handleToggleBluetoothPower}
+                disabled={isBtToggling}
+                style={{
+                  padding: '3px 10px',
+                  borderRadius: '9999px',
+                  fontSize: '11px',
+                  fontWeight: 600,
+                  background: qsState.bluetooth.enabled
+                    ? 'var(--surface-active-glass)'
+                    : 'var(--control-chip-bg)',
+                  color: qsState.bluetooth.enabled ? 'var(--text-accent)' : 'var(--text-secondary)',
+                  border: qsState.bluetooth.enabled
+                    ? '1px solid var(--surface-active-border)'
+                    : '1px solid var(--surface-glass-border)',
+                  cursor: isBtToggling ? 'wait' : 'pointer'
+                }}
+              >
+                {qsState.bluetooth.enabled ? 'On' : 'Off'}
+              </button>
+            </div>
+
+            {/* Devices Area */}
+            <div
+              style={{
+                flex: '1 1 auto',
+                minHeight: 0,
+                overflowY: 'auto',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '6px',
+                paddingRight: '2px'
+              }}
+            >
+              {!qsState.bluetooth.enabled ? (
+                <div
+                  style={{
+                    padding: '24px 0',
+                    textAlign: 'center',
+                    color: '#8E919A',
+                    fontSize: '12px'
+                  }}
+                >
+                  Bluetooth is turned off. Turn on to connect your paired devices.
+                </div>
+              ) : (
+                <>
+                  <div
+                    style={{
+                      flexShrink: 0,
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      margin: '4px 0 2px 0'
+                    }}
+                  >
+                    <span style={{ fontSize: '11px', color: '#8E919A', fontWeight: 600 }}>
+                      Paired Devices
+                    </span>
+                    <button
+                      onClick={loadBluetoothDevices}
+                      disabled={isLoadingBt}
+                      style={{
+                        background: 'none',
+                        border: 'none',
+                        color: '#8E919A',
+                        cursor: 'pointer',
+                        padding: '2px'
+                      }}
+                      title="Refresh devices"
+                    >
+                      <RefreshCw size={12} className={isLoadingBt ? 'spin-anim' : ''} />
+                    </button>
+                  </div>
+
+                  {btDevices.length === 0 ? (
+                    <div style={{ textAlign: 'center', padding: '16px 0', color: '#8E919A', fontSize: '11px' }}>
+                      No paired Bluetooth devices detected.
+                    </div>
+                  ) : (
+                    btDevices.map((dev) => (
+                      <div
+                        key={dev.id}
+                        style={{
+                          flexShrink: 0,
+                          minHeight: '38px',
+                          padding: '8px 10px',
+                          background: dev.isConnected ? 'var(--surface-active-glass)' : 'var(--surface-glass-subtle)',
+                          border: dev.isConnected
+                            ? '1px solid var(--surface-active-border)'
+                            : '1px solid var(--surface-glass-border)',
+                          borderRadius: '10px',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          boxSizing: 'border-box'
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+                          <Bluetooth
+                            size={14}
+                            color={dev.isConnected ? 'var(--text-accent, var(--hitodama-accent, #D7B56D))' : 'var(--text-secondary)'}
+                            style={{ flexShrink: 0 }}
+                          />
+                          <span
+                            style={{
+                              fontSize: '12px',
+                              color: 'var(--text-primary)',
+                              fontWeight: 500,
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap'
+                            }}
+                          >
+                            {dev.name}
+                          </span>
+                        </div>
+                        <span
+                          style={{
+                            fontSize: '11px',
+                            color: dev.isConnected ? 'var(--text-accent, var(--hitodama-accent, #D7B56D))' : 'var(--text-secondary)',
+                            fontWeight: 500,
+                            flexShrink: 0
+                          }}
+                        >
+                          {dev.isConnected ? 'Connected' : 'Paired'}
+                        </span>
+                      </div>
+                    ))
+                  )}
+                </>
+              )}
+            </div>
+          </motion.div>
+        )}
+
+        {/* ── Subpanel: Audio Output Devices ─────────────────────────────── */}
+        {activeSubpanel === 'audio' && (
+          <motion.div
+            key="subpanel-audio"
+            initial={{ opacity: 0, x: 20 }}
+            animate={{ opacity: 1, x: 0 }}
+            exit={{ opacity: 0, x: -20 }}
+            transition={{ duration: 0.18, ease: HITODAMA_EASING }}
+            style={{
+              background: 'var(--surface-glass)',
+              border: '1px solid var(--surface-glass-border)',
+              boxShadow: 'var(--surface-glass-shadow)',
+              borderRadius: '16px',
+              clipPath: 'inset(0 round 16px)',
+              isolation: 'isolate',
+              padding: '12px 14px',
+              height: '210px',
+              maxHeight: '210px',
+              display: 'flex',
+              flexDirection: 'column',
+              boxSizing: 'border-box',
+              overflow: 'hidden',
+              flexShrink: 0
+            }}
+          >
+            <div style={{ flexShrink: 0 }}>
+              {renderSubpanelHeader('Sound Output')}
+            </div>
+
+            <div
+              style={{
+                flex: '1 1 auto',
+                minHeight: 0,
+                overflowY: 'auto',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '6px',
+                paddingRight: '2px'
+              }}
+            >
+              <div
+                style={{
+                  flexShrink: 0,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  margin: '4px 0 2px 0'
+                }}
+              >
+                <span style={{ fontSize: '11px', color: '#8E919A', fontWeight: 600 }}>
+                  Playback Devices
+                </span>
+                <button
+                  onClick={loadAudioOutputs}
+                  disabled={isLoadingAudio}
+                  style={{
+                    background: 'none',
+                    border: 'none',
+                    color: '#8E919A',
+                    cursor: 'pointer',
+                    padding: '2px'
+                  }}
+                  title="Refresh audio outputs"
+                >
+                  <RefreshCw size={12} className={isLoadingAudio ? 'spin-anim' : ''} />
+                </button>
+              </div>
+
+              {audioOutputs.map((out) => {
+                const isSelected =
+                  out.isDefault ||
+                  (switchingAudioId ? out.id === switchingAudioId : false) ||
+                  (qsState.audio.defaultOutputName &&
+                    out.name.toLowerCase().includes(qsState.audio.defaultOutputName.toLowerCase()))
+                const isPending = switchingAudioId === out.id
+                return (
+                  <div
+                    key={out.id}
+                    onClick={() => handleSelectAudioOutput(out.id)}
+                    style={{
+                      flexShrink: 0,
+                      minHeight: '38px',
+                      padding: '8px 10px',
+                      background: isSelected ? 'var(--surface-active-glass)' : 'var(--surface-glass-subtle)',
+                      border: isSelected
+                        ? '1px solid var(--surface-active-border)'
+                        : '1px solid var(--surface-glass-border)',
+                      borderRadius: '10px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      cursor: isPending ? 'wait' : 'pointer',
+                      transition: 'background 0.14s ease, border-color 0.14s ease',
+                      boxSizing: 'border-box'
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+                      <Volume2
+                        size={15}
+                        color={isSelected ? 'var(--text-accent, var(--hitodama-accent, #D7B56D))' : 'var(--text-secondary)'}
+                        style={{ flexShrink: 0 }}
+                      />
+                      <span
+                        style={{
+                          fontSize: '12px',
+                          color: 'var(--text-primary)',
+                          fontWeight: isSelected ? 600 : 500,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap'
+                        }}
+                      >
+                        {out.name}
+                      </span>
+                    </div>
+                    {isPending ? (
+                      <RefreshCw
+                        size={14}
+                        className="spin-anim"
+                        color="var(--text-accent, var(--hitodama-accent, #D7B56D))"
+                        style={{ flexShrink: 0 }}
+                      />
+                    ) : isSelected ? (
+                      <Check
+                        size={14}
+                        color="var(--text-accent, var(--hitodama-accent, #D7B56D))"
+                        style={{ flexShrink: 0 }}
+                      />
+                    ) : null}
+                  </div>
+                )
+              })}
+            </div>
+          </motion.div>
+        )}
+
+        {/* ── Main View (6 Quick Setting Tiles) ──────────────────────────── */}
+        {activeSubpanel === 'none' && (
+          <motion.div
+            key="main-controls-tiles"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.16 }}
+            style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}
+          >
+            {/* ── Row 1 Tiles: Wi-Fi, Bluetooth, Audio ─────────────────────── */}
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(3, 1fr)',
+                gap: '10px'
+              }}
+            >
+              {/* Wi-Fi Tile */}
+              <motion.div
+                role="button"
+                aria-label="Wi-Fi"
+                onClick={handleOpenWifiPanel}
+                style={{
+                  height: '56px',
+                  borderRadius: '14px',
+                  clipPath: 'inset(0 round 14px)',
+                  isolation: 'isolate',
+                  padding: '10px 14px',
+                  background: qsState.wifi.enabled
+                    ? 'var(--surface-active-glass)'
+                    : 'var(--surface-glass)',
+                  border: qsState.wifi.enabled
+                    ? '1px solid var(--surface-active-border)'
+                    : '1px solid var(--surface-glass-border)',
+                  boxShadow: qsState.wifi.enabled
+                    ? 'var(--surface-active-shadow)'
+                    : 'var(--surface-glass-shadow)',
+                  color: 'var(--text-primary)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  cursor: 'pointer',
+                  boxSizing: 'border-box'
+                }}
+                whileHover={{ scale: 1.01 }}
+                whileTap={{ scale: 0.98 }}
+                transition={{ duration: 0.16, ease: HITODAMA_EASING }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+                  {qsState.wifi.enabled ? (
+                    <Wifi
+                      size={18}
+                      strokeWidth={2.2}
+                      color="var(--text-accent, var(--hitodama-accent, #D7B56D))"
+                      style={{ flexShrink: 0 }}
+                    />
+                  ) : (
+                    <WifiOff size={18} strokeWidth={2.2} color="var(--text-secondary)" style={{ flexShrink: 0 }} />
+                  )}
+                  <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+                    <span style={{ fontSize: '12px', fontWeight: 600 }}>Wi-Fi</span>
+                    <span
+                      style={{
+                        fontSize: '11px',
+                        color: 'var(--text-secondary)',
+                        fontWeight: 500,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap'
+                      }}
+                    >
+                      {!qsState.wifi.enabled
+                        ? 'Off'
+                        : isWifiToggling
+                        ? 'Updating...'
+                        : qsState.wifi.status === 'Connecting'
+                        ? 'Connecting...'
+                        : (qsState.wifi.connected || qsState.wifi.status === 'Connected')
+                        ? (activeConnectedSSID || qsState.wifi.ssid ? `Connected • ${activeConnectedSSID || qsState.wifi.ssid}` : 'Connected')
+                        : 'Not connected'}
+                    </span>
+                  </div>
+                </div>
+                <ChevronRight
+                  size={14}
+                  style={{ opacity: qsState.wifi.enabled ? 0.75 : 0.4, color: 'var(--text-secondary)', flexShrink: 0 }}
+                />
+              </motion.div>
+
+              {/* Bluetooth Tile */}
+              <motion.div
+                role="button"
+                aria-label="Bluetooth"
+                onClick={handleOpenBluetoothPanel}
+                style={{
+                  height: '56px',
+                  borderRadius: '14px',
+                  clipPath: 'inset(0 round 14px)',
+                  isolation: 'isolate',
+                  padding: '10px 14px',
+                  background: qsState.bluetooth.enabled
+                    ? 'var(--surface-active-glass)'
+                    : 'var(--surface-glass)',
+                  border: qsState.bluetooth.enabled
+                    ? '1px solid var(--surface-active-border)'
+                    : '1px solid var(--surface-glass-border)',
+                  boxShadow: qsState.bluetooth.enabled
+                    ? 'var(--surface-active-shadow)'
+                    : 'var(--surface-glass-shadow)',
+                  color: 'var(--text-primary)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  cursor: 'pointer',
+                  boxSizing: 'border-box'
+                }}
+                whileHover={{ scale: 1.01 }}
+                whileTap={{ scale: 0.98 }}
+                transition={{ duration: 0.16, ease: HITODAMA_EASING }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+                  <Bluetooth
+                    size={18}
+                    strokeWidth={2.2}
+                    color={
+                      qsState.bluetooth.enabled
+                        ? 'var(--text-accent, var(--hitodama-accent, #D7B56D))'
+                        : 'var(--text-secondary)'
+                    }
+                    style={{ flexShrink: 0 }}
+                  />
+                  <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+                    <span style={{ fontSize: '12px', fontWeight: 600 }}>Bluetooth</span>
+                    <span
+                      style={{
+                        fontSize: '11px',
+                        color: 'var(--text-secondary)',
+                        fontWeight: 500,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap'
+                      }}
+                    >
+                      {qsState.bluetooth.connectedDevice || qsState.bluetooth.status}
+                    </span>
+                  </div>
+                </div>
+                <ChevronRight
+                  size={14}
+                  style={{ opacity: qsState.bluetooth.enabled ? 0.75 : 0.4, color: 'var(--text-secondary)', flexShrink: 0 }}
+                />
+              </motion.div>
+
+              {/* Audio Output Tile */}
+              <motion.div
+                role="button"
+                aria-label="Sound Output"
+                onClick={handleOpenAudioPanel}
+                style={{
+                  height: '56px',
+                  borderRadius: '14px',
+                  clipPath: 'inset(0 round 14px)',
+                  isolation: 'isolate',
+                  padding: '10px 14px',
+                  background: 'var(--surface-active-glass)',
+                  border: '1px solid var(--surface-active-border)',
+                  boxShadow: 'var(--surface-active-shadow)',
+                  color: 'var(--text-primary)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  cursor: 'pointer',
+                  boxSizing: 'border-box'
+                }}
+                whileHover={{ scale: 1.01 }}
+                whileTap={{ scale: 0.98 }}
+                transition={{ duration: 0.16, ease: HITODAMA_EASING }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+                  <Volume2
+                    size={18}
+                    strokeWidth={2.2}
+                    color="var(--text-accent, var(--hitodama-accent, #D7B56D))"
+                    style={{ flexShrink: 0 }}
+                  />
+                  <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+                    <span style={{ fontSize: '12px', fontWeight: 600 }}>Audio</span>
+                    <span
+                      style={{
+                        fontSize: '11px',
+                        color: 'var(--text-secondary)',
+                        fontWeight: 500,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap'
+                      }}
+                    >
+                      {qsState.audio.defaultOutputName.replace(/\s*\([^)]*\)/g, '') || 'Speakers'}
+                    </span>
+                  </div>
+                </div>
+                <ChevronRight size={14} style={{ opacity: 0.75, color: 'var(--text-secondary)', flexShrink: 0 }} />
+              </motion.div>
+            </div>
+
+            {/* ── Row 2 Tiles: Dark Mode, Energy Saver ─────────────────────── */}
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(2, 1fr)',
+                gap: '10px'
+              }}
+            >
+              {/* Dark Mode */}
+              <motion.div
+                role="button"
+                aria-label="Dark Mode"
+                onClick={handleToggleDarkMode}
+                style={{
+                  height: '56px',
+                  borderRadius: '14px',
+                  clipPath: 'inset(0 round 14px)',
+                  isolation: 'isolate',
+                  padding: '10px 14px',
+                  background: qsState.darkMode.enabled
+                    ? 'var(--surface-active-glass)'
+                    : 'var(--surface-glass)',
+                  border: qsState.darkMode.enabled
+                    ? '1px solid var(--surface-active-border)'
+                    : '1px solid var(--surface-glass-border)',
+                  boxShadow: qsState.darkMode.enabled
+                    ? 'var(--surface-active-shadow)'
+                    : 'var(--surface-glass-shadow)',
+                  color: 'var(--text-primary)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '10px',
+                  cursor: isThemeToggling ? 'wait' : 'pointer',
+                  boxSizing: 'border-box'
+                }}
+                whileHover={{ scale: 1.01 }}
+                whileTap={{ scale: 0.98 }}
+                transition={{ duration: 0.16, ease: HITODAMA_EASING }}
+              >
+                {qsState.darkMode.enabled ? (
+                  <Moon
+                    size={18}
+                    strokeWidth={2.2}
+                    color="var(--text-accent, var(--hitodama-accent, #D7B56D))"
+                    style={{ flexShrink: 0 }}
+                  />
+                ) : (
+                  <Sun size={18} strokeWidth={2.2} color="var(--text-secondary)" style={{ flexShrink: 0 }} />
+                )}
+                <div style={{ display: 'flex', flexDirection: 'column' }}>
+                  <span style={{ fontSize: '12px', fontWeight: 600 }}>Dark mode</span>
+                  <span
+                    style={{
+                      fontSize: '11px',
+                      color: 'var(--text-secondary)',
+                      fontWeight: 500
+                    }}
+                  >
+                    {qsState.darkMode.enabled ? 'On' : 'Off'}
+                  </span>
+                </div>
+              </motion.div>
+
+              {/* Energy Saver */}
+              <motion.div
+                role="button"
+                aria-label="Energy Saver"
+                onClick={handleToggleEnergySaver}
+                style={{
+                  height: '56px',
+                  borderRadius: '14px',
+                  clipPath: 'inset(0 round 14px)',
+                  isolation: 'isolate',
+                  padding: '10px 14px',
+                  background: qsState.energySaver.enabled
+                    ? 'var(--surface-active-glass)'
+                    : 'var(--surface-glass)',
+                  border: qsState.energySaver.enabled
+                    ? '1px solid var(--surface-active-border)'
+                    : '1px solid var(--surface-glass-border)',
+                  boxShadow: qsState.energySaver.enabled
+                    ? 'var(--surface-active-shadow)'
+                    : 'var(--surface-glass-shadow)',
+                  color: 'var(--text-primary)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '10px',
+                  cursor: isEnergySaverToggling ? 'wait' : 'pointer',
+                  boxSizing: 'border-box'
+                }}
+                whileHover={{ scale: 1.01 }}
+                whileTap={{ scale: 0.98 }}
+                transition={{ duration: 0.16, ease: HITODAMA_EASING }}
+                title={
+                  qsState.energySaver.enabled
+                    ? 'Energy Saver active'
+                    : qsState.energySaver.isPluggedIn
+                    ? 'Energy Saver off (Plugged into AC power)'
+                    : 'Energy Saver off (On battery)'
+                }
+              >
+                <Leaf size={18} strokeWidth={2.2} color={qsState.energySaver.enabled ? 'var(--text-accent, var(--hitodama-accent, #D7B56D))' : 'var(--text-secondary)'} style={{ flexShrink: 0 }} />
+                <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+                  <span style={{ fontSize: '12px', fontWeight: 600 }}>Energy Saver</span>
+                  <span
+                    style={{
+                      fontSize: '11px',
+                      color: 'var(--text-secondary)',
+                      fontWeight: 500,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap'
+                    }}
+                  >
+                    {isEnergySaverToggling
+                      ? 'Updating...'
+                      : qsState.energySaver.enabled
+                      ? 'On'
+                      : 'Off'}
+                  </span>
+                </div>
+              </motion.div>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* ── Row 3: Master Volume Slider ────────────────────────────────────── */}
       <div
         ref={sliderRef}
         role="slider"
@@ -550,244 +1822,114 @@ export const ControlsWidget: React.FC = () => {
           width: '100%',
           height: '42px',
           borderRadius: '9999px',
-          backgroundColor: '#1C1C1E',
+          clipPath: 'inset(0 round 9999px)',
+          isolation: 'isolate',
+          background: 'var(--slider-capsule-bg)',
+          border: '1px solid var(--surface-glass-border)',
+          boxShadow: 'var(--surface-glass-shadow)',
           position: 'relative',
           display: 'flex',
           alignItems: 'center',
+          gap: '14px',
+          padding: '0 16px',
           cursor: 'ew-resize',
           overflow: 'hidden',
           userSelect: 'none',
           touchAction: 'none',
           overscrollBehavior: 'contain',
-          outline: 'none'
+          outline: 'none',
+          boxSizing: 'border-box'
         }}
       >
-        <motion.div
-          style={{
-            position: 'absolute',
-            left: 0,
-            top: 0,
-            bottom: 0,
-            width: `${Math.max(6, localVolume)}%`,
-            backgroundColor: isMuted ? 'rgba(255, 255, 255, 0.22)' : 'var(--hitodama-accent, #D7B56D)',
-            borderRadius: '9999px',
-            pointerEvents: 'none'
-          }}
-          transition={{ duration: isDragging ? 0 : 0.08, ease: 'easeOut' }}
-        />
-        <div
-          style={{
-            position: 'relative',
-            zIndex: 2,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            width: '100%',
-            padding: '0 16px',
-            boxSizing: 'border-box',
-            pointerEvents: 'none'
-          }}
-        >
+        <span style={{ display: 'flex', alignItems: 'center', flexShrink: 0, pointerEvents: 'none' }}>
           {isMuted ? (
-            <VolumeX size={16} strokeWidth={2.2} color={localVolume > 8 && !isMuted ? '#141310' : '#8E919A'} />
+            <VolumeX
+              size={16}
+              strokeWidth={2.2}
+              color={theme === 'light' ? 'var(--text-primary)' : '#FFFFFF'}
+            />
           ) : (
-            <Volume2 size={16} strokeWidth={2.2} color={localVolume > 8 ? '#141310' : '#8E919A'} />
+            <Volume2
+              size={16}
+              strokeWidth={2.2}
+              color={theme === 'light' ? 'var(--text-primary)' : '#FFFFFF'}
+            />
           )}
-          <span
-            className="tabular-nums font-mono"
-            style={{
-              fontFamily: 'var(--font-mono)',
-              fontSize: '12px',
-              fontWeight: 600,
-              color: localVolume > 92 && !isMuted ? '#141310' : '#F4F5F7'
-            }}
-          >
-            {Math.round(localVolume)}%
-          </span>
-        </div>
-      </div>
+        </span>
 
-      {/* â”€â”€ Row 4: Integrated Media Player Card â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */}
-      <div
-        style={{
-          width: '100%',
-          borderRadius: '16px',
-          backgroundColor: '#151618',
-          padding: '14px 16px',
-          boxSizing: 'border-box',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: '10px'
-        }}
-      >
-        {/* Device Tag */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-          <Volume2 size={12} color="#8E919A" />
-          <span style={{ fontSize: '11px', color: '#8E919A', fontWeight: 500 }}>
-            Speakers
-          </span>
-        </div>
-
-        {/* Track Info & Controls Header */}
+        {/* Slim Horizontal Track + Adaptive Accent Fill & Thumb */}
         <div
           style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between'
+            flex: 1,
+            height: '4px',
+            borderRadius: '9999px',
+            backgroundColor: 'var(--slider-track-bg)',
+            position: 'relative',
+            pointerEvents: 'none'
           }}
         >
-          {/* Cover & Title */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-            <div
-              style={{
-                width: '44px',
-                height: '44px',
-                borderRadius: '8px',
-                background: 'linear-gradient(135deg, #7B2CBF, #F72585)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                overflow: 'hidden',
-                flexShrink: 0
-              }}
-            >
-              {mediaState?.sources?.[0]?.thumbnailUrl ? (
-                <img
-                  src={mediaState.sources[0].thumbnailUrl}
-                  alt="Cover"
-                  style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-                />
-              ) : (
-                <Volume2 size={20} color="rgba(255, 255, 255, 0.8)" />
-              )}
-            </div>
-            <div style={{ display: 'flex', flexDirection: 'column' }}>
-              <span
-                style={{
-                  fontSize: '14px',
-                  fontWeight: 600,
-                  color: '#F4F5F7',
-                  maxWidth: '440px',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  whiteSpace: 'nowrap'
-                }}
-              >
-                {title}
-              </span>
-              <span
-                style={{
-                  fontSize: '12px',
-                  color: '#8E919A',
-                  fontWeight: 500
-                }}
-              >
-                {artist}
-              </span>
-            </div>
-          </div>
-
-          {/* Controls: Prev, Play/Pause, Next */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
-            <motion.button
-              onClick={() => handleMediaControl('prev')}
-              style={{
-                background: 'none',
-                border: 'none',
-                color: '#8E919A',
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                padding: '4px'
-              }}
-              whileHover={{ color: '#F4F5F7', scale: 1.1 }}
-              whileTap={{ scale: 0.95 }}
-            >
-              <SkipBack size={16} fill="currentColor" />
-            </motion.button>
-
-            <motion.button
-              onClick={() => handleMediaControl('toggle')}
-              style={{
-                width: '36px',
-                height: '36px',
-                borderRadius: '50%',
-                backgroundColor: 'var(--hitodama-accent, #D7B56D)',
-                border: 'none',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                cursor: 'pointer',
-                color: '#141310'
-              }}
-              whileHover={{ scale: 1.06 }}
-              whileTap={{ scale: 0.94 }}
-            >
-              {isPlaying ? (
-                <Pause size={18} fill="#141310" />
-              ) : (
-                <Play size={18} fill="#141310" style={{ marginLeft: '2px' }} />
-              )}
-            </motion.button>
-
-            <motion.button
-              onClick={() => handleMediaControl('next')}
-              style={{
-                background: 'none',
-                border: 'none',
-                color: '#8E919A',
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                padding: '4px'
-              }}
-              whileHover={{ color: '#F4F5F7', scale: 1.1 }}
-              whileTap={{ scale: 0.95 }}
-            >
-              <SkipForward size={16} fill="currentColor" />
-            </motion.button>
-          </div>
-        </div>
-
-        {/* Scrubber Bar */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
           <div
             style={{
-              width: '100%',
-              height: '4px',
-              borderRadius: '2px',
-              backgroundColor: 'rgba(255, 255, 255, 0.1)',
-              position: 'relative',
-              overflow: 'hidden'
+              height: '100%',
+              width: `${Math.max(0, Math.min(100, localVolume))}%`,
+              backgroundColor: isMuted
+                ? 'var(--text-muted)'
+                : 'var(--wallpaper-accent-primary, var(--hitodama-accent, #D7B56D))',
+              borderRadius: '9999px',
+              transition: isDragging ? 'none' : 'width 80ms ease-out'
             }}
-          >
-            <div
-              style={{
-                position: 'absolute',
-                left: 0,
-                top: 0,
-                bottom: 0,
-                width: `${Math.min(100, (positionSec / (durationSec || 1)) * 100)}%`,
-                backgroundColor: 'var(--hitodama-accent, #D7B56D)',
-                borderRadius: '2px'
-              }}
-            />
-          </div>
+          />
           <div
             style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              fontSize: '11px',
-              color: '#8E919A',
-              fontWeight: 500
+              position: 'absolute',
+              top: '50%',
+              left: `calc(${Math.max(0, Math.min(100, localVolume))}% - 5px)`,
+              transform: 'translateY(-50%)',
+              width: '10px',
+              height: '10px',
+              borderRadius: '50%',
+              background: isMuted
+                ? 'var(--text-secondary)'
+                : 'radial-gradient(circle at 35% 35%, #FFFFFF 15%, var(--wallpaper-accent-primary, var(--hitodama-accent, #D7B56D)) 100%)',
+              boxShadow: isMuted
+                ? 'none'
+                : '0 0 8px var(--wallpaper-accent-glow, rgba(215, 181, 109, 0.35))',
+              transition: isDragging ? 'none' : 'left 80ms ease-out'
             }}
-          >
-            <span className="tabular-nums font-mono" style={{ fontFamily: 'var(--font-mono)' }}>{formatTime(positionSec)}</span>
-            <span className="tabular-nums font-mono" style={{ fontFamily: 'var(--font-mono)' }}>{formatTime(durationSec)}</span>
-          </div>
+          />
         </div>
+
+        <span
+          className="tabular-nums font-mono"
+          style={{
+            fontFamily: 'var(--font-mono)',
+            fontSize: '12px',
+            fontWeight: 600,
+            color: 'var(--text-primary)',
+            minWidth: '34px',
+            textAlign: 'right',
+            flexShrink: 0,
+            pointerEvents: 'none'
+          }}
+        >
+          {Math.round(localVolume)}%
+        </span>
       </div>
+
+      {/* ── Row 4: Redesigned Glassmorphism Media Player Card ──────────────── */}
+      <MediaPlayerCard
+        mediaState={mediaState}
+        outputName={qsState.audio.defaultOutputName || 'Speakers'}
+        positionSec={positionSec}
+        durationSec={durationSec}
+        formattedPosition={formatTime(positionSec)}
+        formattedDuration={formatTime(durationSec)}
+        onPrev={() => handleMediaControl('prev')}
+        onToggle={() => handleMediaControl('toggle')}
+        onNext={() => handleMediaControl('next')}
+        onSeek={(sec) => handleMediaControl('seek', sec)}
+        onSelectSource={handleSelectMediaSource}
+      />
     </div>
   )
 }

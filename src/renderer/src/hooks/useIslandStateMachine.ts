@@ -186,6 +186,8 @@ export function useIslandStateMachine({
   // HIDDEN | NORMAL_REVEALING | COLLAPSED | EXPANDED | CHARGING_* | ENERGY_SAVER_* | LOW_BATTERY_* | PINNED
   const [state, setState] = useState<IslandState>(() => {
     if (isPinned) return 'PINNED'
+    if (initialMode === 'expanded') return 'EXPANDED'
+    if (initialMode === 'collapsed') return 'COLLAPSED'
     return 'HIDDEN'
   })
 
@@ -212,6 +214,9 @@ export function useIslandStateMachine({
   // Notification session and timer tracking
   const notificationTimerRef = useRef<NodeJS.Timeout | null>(null)
   const notificationSessionIdRef = useRef(0)
+  const welcomeTimerRef = useRef<NodeJS.Timeout | null>(null)
+  const welcomeSessionIdRef = useRef(1)
+  const completeWelcomeRef = useRef<() => void>(() => {})
 
   // Centralized Notification Coordinator queue for priority handling
   type QueuedNotificationItem =
@@ -249,6 +254,18 @@ export function useIslandStateMachine({
         minutesRemaining: incoming.minutesRemaining ?? prev?.minutesRemaining ?? null
       }
       latestBatteryStateRef.current = merged
+      if (
+        prev &&
+        prev.percent === merged.percent &&
+        prev.isCharging === merged.isCharging &&
+        prev.isFullyCharged === merged.isFullyCharged &&
+        prev.isOnAC === merged.isOnAC &&
+        prev.isEnergySaver === merged.isEnergySaver &&
+        prev.energySaverThreshold === merged.energySaverThreshold &&
+        prev.minutesRemaining === merged.minutesRemaining
+      ) {
+        return prev
+      }
       return merged
     })
 
@@ -315,7 +332,12 @@ export function useIslandStateMachine({
       }
 
       if (updateMouseHitTestRef.current) {
-        updateMouseHitTestRef.current(nextState !== 'HIDDEN')
+        const allowInput =
+          nextState === 'NORMAL_REVEALING' ||
+          nextState === 'COLLAPSED' ||
+          nextState === 'EXPANDED' ||
+          nextState === 'PINNED'
+        updateMouseHitTestRef.current(allowInput)
       }
     },
     []
@@ -365,8 +387,9 @@ export function useIslandStateMachine({
           document.activeElement.blur()
         }
 
-        transitionTo(isPinnedRef.current ? 'COLLAPSED' : 'HIDDEN')
-        if (window.isDelulu) {
+        const nextTargetState = isPinnedRef.current ? 'COLLAPSED' : 'HIDDEN'
+        transitionTo(nextTargetState)
+        if (window.isDelulu && nextTargetState === 'HIDDEN') {
           window.isDelulu.setIslandMode('hidden')
         }
       }, duration)
@@ -566,8 +589,12 @@ export function useIslandStateMachine({
 
     console.log(`[is-delulu:coordinator] Executing queued notification: ${next.type}`)
     const isVisibleNow = stateRef.current !== 'HIDDEN'
+    const sid = ++notificationSessionIdRef.current
+    clearNotificationTimers()
     // Micro-gap between notifications to prevent instantaneous snapping
-    setTimeout(() => {
+    notificationTimerRef.current = setTimeout(() => {
+      notificationTimerRef.current = null
+      if (notificationSessionIdRef.current !== sid) return
       if (next.type === 'charging') {
         const freshestState: BatteryState = {
           ...next.state,
@@ -580,7 +607,7 @@ export function useIslandStateMachine({
         triggerLowBatteryRef.current(next.target)
       }
     }, 100)
-  }, [dequeueNextNotification])
+  }, [clearNotificationTimers, dequeueNextNotification])
 
   // ── 1. Priority 3: Authoritative Charging Notification Lifecycle ────────────
   const triggerCharging = useCallback(
@@ -720,6 +747,9 @@ export function useIslandStateMachine({
   // ── 2. Priority 2: Energy Saver Notification Lifecycle ──────────────────────
   const triggerEnergySaver = useCallback(
     (mode: 'on' | 'off', threshold?: number | null) => {
+      if (stateRef.current === 'EXPANDED' || stateRef.current === 'PINNED') {
+        return
+      }
       // If welcome animation is currently active, defer and queue!
       if (stateRef.current === 'WELCOME_ACTIVE') {
         console.log(
@@ -795,6 +825,9 @@ export function useIslandStateMachine({
   // ── 3. Priority 1: Low Battery Notification Lifecycle ───────────────────────
   const triggerLowBattery = useCallback(
     (target: number | BatteryState) => {
+      if (stateRef.current === 'EXPANDED' || stateRef.current === 'PINNED') {
+        return
+      }
       // If welcome animation is currently active, defer and queue!
       if (stateRef.current === 'WELCOME_ACTIVE') {
         console.log(
@@ -880,8 +913,6 @@ export function useIslandStateMachine({
 
   // ── 0. Priority 0: Welcome Animation Lifecycle ──────────────────────────────
   const [welcomeSessionId, setWelcomeSessionId] = useState(1)
-  const welcomeTimerRef = useRef<NodeJS.Timeout | null>(null)
-  const welcomeSessionIdRef = useRef(1)
 
   const triggerWelcome = useCallback(
     (force = false) => {
@@ -910,7 +941,7 @@ export function useIslandStateMachine({
         welcomeTimerRef.current = null
         if (stateRef.current === 'WELCOME_ACTIVE') {
           console.warn(`[STATE_MACHINE ${Date.now()}] Welcome greeting fallback timeout fired.`)
-          completeWelcome()
+          completeWelcomeRef.current()
         }
       }, 8000)
     },
@@ -967,6 +998,8 @@ export function useIslandStateMachine({
     }
   }, [transitionTo, startMinVisibilityTimer, dequeueNextNotification, clearHoverTimers])
 
+  completeWelcomeRef.current = completeWelcome
+
   const dismissWelcome = useCallback(() => {
     if (stateRef.current !== 'WELCOME_ACTIVE') return
     console.log('[is-delulu:coordinator] dismissWelcome executed.')
@@ -978,11 +1011,14 @@ export function useIslandStateMachine({
     transitionTo(isPinnedRef.current ? 'COLLAPSED' : 'HIDDEN')
   }, [transitionTo])
 
-  // Sync pinned preference changes
+  // Sync pinned preference changes without interrupting active welcome/notifications
   const prevPinnedRef = useRef(isPinned)
   useEffect(() => {
     if (prevPinnedRef.current !== isPinned) {
       prevPinnedRef.current = isPinned
+      if (isSpecialLifecycleActive(stateRef.current, isClockHandoffActiveRef.current)) {
+        return
+      }
       if (isPinned) {
         clearHoverTimers()
         transitionTo('PINNED')

@@ -5,7 +5,7 @@ import { useIslandStore } from '../../store/useIslandStore'
 import { HITODAMA_EASING } from '../../shared'
 
 export const MiniMusicIsland: React.FC = () => {
-  const { mediaState } = useIslandStore()
+  const mediaState = useIslandStore((s) => s.mediaState)
 
   const isPlaying = mediaState?.isPlaying ?? false
   const title = mediaState?.title && mediaState.title !== 'No media active'

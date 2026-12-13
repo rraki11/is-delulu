@@ -117,4 +117,54 @@ runTest('Notch Test 9: EnergySaverPill and LowBatteryPill have borderless silhou
   assert(lowBatSrc.includes("border: 'none'"), 'LowBatteryPill must have border: none')
 })
 
+// 10. Concave fillet ears remain visible during and after expansion
+runTest('Notch Test 10: Concave fillet ears remain active and visible in both collapsed and expanded states', () => {
+  const islandSrc = fs.readFileSync('src/renderer/src/components/island/MorphingIsland.tsx', 'utf8')
+  const leftEarMatch = islandSrc.match(/key=\{`notch-ear-left-\$\{welcomeKey\}`\}[\s\S]*?<\/motion\.svg>/)
+  const rightEarMatch = islandSrc.match(/key=\{`notch-ear-right-\$\{welcomeKey\}`\}[\s\S]*?<\/motion\.svg>/)
+
+  assert(leftEarMatch, 'Left ear motion.svg must exist')
+  assert(rightEarMatch, 'Right ear motion.svg must exist')
+
+  const leftEarCode = leftEarMatch[0]
+  const rightEarCode = rightEarMatch[0]
+
+  assert(!leftEarCode.includes('isExpanded'), 'Left ear must not hide on isExpanded')
+  assert(!rightEarCode.includes('isExpanded'), 'Right ear must not hide on isExpanded')
+  assert(leftEarCode.includes('opacity: isHidden || isChargingExiting ? 0 : 1'), 'Left ear opacity must remain 1 when expanded')
+  assert(rightEarCode.includes('opacity: isHidden || isChargingExiting ? 0 : 1'), 'Right ear opacity must remain 1 when expanded')
+  assert(leftEarCode.includes("visibility: isHidden ? 'hidden' : 'visible'"), 'Left ear visibility must remain visible when expanded')
+  assert(rightEarCode.includes("visibility: isHidden ? 'hidden' : 'visible'"), 'Right ear visibility must remain visible when expanded')
+})
+
+// 11. Seamless pure black surface in both collapsed and expanded states
+runTest('Notch Test 11: Expanded surface background uses pure black #000000 matching collapsed notch and bezel', () => {
+  const tokensSrc = fs.readFileSync('src/renderer/src/styles/design-tokens.css', 'utf8')
+  assert(
+    tokensSrc.includes('--bg-pill: #000000;'),
+    '--bg-pill must be #000000 in design-tokens.css'
+  )
+  assert(
+    tokensSrc.includes('--bg-panel: #000000;'),
+    '--bg-panel must be #000000 in design-tokens.css for unified notch silhouette'
+  )
+})
+
+// 12. Continuous top-attached flush ceiling alignment (y=0, top:0)
+runTest('Notch Test 12: Island surface preserves top-attached flush ceiling alignment (top: 0, y=0) in both states', () => {
+  const islandSrc = fs.readFileSync('src/renderer/src/components/island/MorphingIsland.tsx', 'utf8')
+  assert(
+    islandSrc.includes("position: 'absolute'"),
+    'Island surface must be positioned absolute'
+  )
+  assert(
+    islandSrc.includes('top: 0'),
+    'Island surface must be anchored at top: 0'
+  )
+  assert(
+    islandSrc.includes("transformOrigin: 'top center'"),
+    'Transform origin must be top center so expansion grows downward'
+  )
+})
+
 console.log(`\n=== ALL ${passedTests} MACBOOK NOTCH & ZERO-BORDER VERIFICATION TESTS PASSED ===\n`)

@@ -104,21 +104,47 @@ runTest('Stats Test 3: Network speed formats KB/s and MB/s accurately', () => {
 })
 
 // 4. Dimensions and Non-Clipping Layout Verification
-runTest('Stats Test 4: Stats dimensions accommodate new cards without clipping or overflow', () => {
-  const HITODAMA_TAB_DIMENSIONS = {
-    stats: { width: 880, height: 350 }
-  }
+runTest('Stats Test 4: Stats dimensions accommodate all cards symmetrically without clipping or overflow', () => {
+  const fs = require('fs')
+  const constantsSrc = fs.readFileSync('src/shared/constants.ts', 'utf8')
+  const statsMatch = constantsSrc.match(/stats:\s*\{\s*width:\s*(\d+),\s*height:\s*(\d+)\s*\}/)
+  assert(statsMatch, 'HITODAMA_TAB_DIMENSIONS must define stats')
 
-  const navBarHeight = 42
-  const leftColumnHeight = 162 + 10 + 50 // 3 cards + gap + 3 mini cards = 222px
-  const rightColumnHeight = 136 + 10 + 84 // Top apps + gap + Load history = 230px
-  const maxContentHeight = Math.max(leftColumnHeight, rightColumnHeight) // 230px
-  const totalRequiredHeight = navBarHeight + maxContentHeight + 36 // 308px
+  const width = parseInt(statsMatch[1], 10)
+  const height = parseInt(statsMatch[2], 10)
+  assert.strictEqual(width, 880, 'Stats panel width must remain 880px')
+  assert.strictEqual(height, 420, 'Stats panel height must be expanded to 420px')
 
+  const overhead = 51 + 50 + 24 // Header (51) + Nav (50) + .island-content-area vertical padding (24) = 125px
+  const availableContentHeight = height - overhead // 295px
+  const leftColumnHeight = 200 + 12 + 60 // CPU/GPU/RAM (200) + gap (12) + Disk/Net/UpTime (60) = 272px
+  const rightColumnHeight = 156 + 12 + 104 // Top Apps (156) + gap (12) + Load History (104) = 272px
+  const totalWidgetHeight = Math.max(leftColumnHeight, rightColumnHeight) + 4 // + 4px outer padding = 276px
+
+  assert.strictEqual(leftColumnHeight, rightColumnHeight, 'Left and right Stats columns must have equal height')
   assert(
-    totalRequiredHeight <= HITODAMA_TAB_DIMENSIONS.stats.height,
-    `Total required height (${totalRequiredHeight}px) must comfortably fit within tab bounds (${HITODAMA_TAB_DIMENSIONS.stats.height}px)`
+    totalWidgetHeight < availableContentHeight,
+    `Total Stats content height (${totalWidgetHeight}px) must fit strictly within available height (${availableContentHeight}px)`
   )
+  assert(
+    availableContentHeight - totalWidgetHeight >= 15,
+    'Stats vertical breathing room must be >= 15px for Windows display scaling'
+  )
+})
+
+// 5. Clean Typography, Multi-Line Model Wrapping, and Zero Mojibake
+runTest('Stats Test 5: StatsWidget fixes mojibake strings and supports readable multi-line hardware names', () => {
+  const fs = require('fs')
+  const statsSrc = fs.readFileSync('src/renderer/src/components/widgets/StatsWidget.tsx', 'utf8')
+
+  assert(!statsSrc.includes('Â·'), 'Must not contain malformed separator Â·')
+  assert(!statsSrc.includes('â‡„'), 'Must not contain malformed arrows â‡„')
+  assert(statsSrc.includes('Top Apps · {sortBy}'), 'Must render clean Top Apps · header')
+  assert(statsSrc.includes('Disk C:'), 'Must render clean Disk C: label')
+  assert(statsSrc.includes('Network'), 'Must render clean Network label')
+  assert(statsSrc.includes('Up Time'), 'Must render clean Up Time label')
+  assert(statsSrc.includes('WebkitLineClamp: 2'), 'Hardware names must support 2-line wrapping without single-line cutoffs')
+  assert(statsSrc.includes('title={subtitle}'), 'Long hardware model names must keep full hover tooltips')
 })
 
 console.log(`\nALL ${passedTests} STATS TELEMETRY VERIFICATION TESTS PASSED SUCCESSFULLY!`)

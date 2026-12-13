@@ -1,13 +1,15 @@
 import { dialog, BrowserWindow, nativeImage, app, screen } from 'electron'
-import { readdirSync, statSync, existsSync } from 'fs'
-import { join, extname, basename } from 'path'
+import { readdirSync, statSync, existsSync, watch, FSWatcher } from 'fs'
+import { stat, readdir, open } from 'fs/promises'
+import { join, extname, basename, resolve } from 'path'
 import { spawn } from 'child_process'
 import { pathToFileURL } from 'url'
-import { WallpaperItem } from '../../shared/types'
+import { DesktopWallpaperState, WallpaperItem } from '../../shared/types'
 import { getPreferences, updatePreferences } from './preferences'
 import {
   extractPaletteFromWallpaper,
   getWindowsWallpaperPath,
+  resolveWindowsDesktopWallpaperAsync,
   pauseWallpaperMonitor,
   resumeWallpaperMonitor
 } from './wallpaper'
@@ -18,6 +20,76 @@ const SUPPORTED_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.bmp', 
 // In-memory LRU thumbnail cache: key = `${filePath}:${mtimeMs}` -> dataUrl
 const thumbnailCache = new Map<string, string>()
 const MAX_CACHE_ITEMS = 150
+// Lightweight LRU metadata cache (resolution + aspect ratio)
+const imageMetaCache = new Map<string, { width?: number; height?: number; aspectRatio?: string; exists: boolean }>()
+const MAX_META_ITEMS = 600
+let deferredPaletteTimer: NodeJS.Timeout | null = null
+
+let activeFolderWatcher: FSWatcher | null = null
+let watchedFolderPath = ''
+let folderWatchDebounce: NodeJS.Timeout | null = null
+let folderChangeListeners: ((folderPath: string) => void)[] = []
+
+export function onWallpaperFolderChange(cb: (folderPath: string) => void): () => void {
+  folderChangeListeners.push(cb)
+  return () => {
+    folderChangeListeners = folderChangeListeners.filter((l) => l !== cb)
+  }
+}
+
+export function stopWallpaperFolderWatch(): void {
+  if (folderWatchDebounce) {
+    clearTimeout(folderWatchDebounce)
+    folderWatchDebounce = null
+  }
+  if (activeFolderWatcher) {
+    try {
+      activeFolderWatcher.close()
+    } catch {}
+    activeFolderWatcher = null
+  }
+  watchedFolderPath = ''
+}
+
+function watchWallpaperFolder(folderPath: string): void {
+  const norm = resolve(folderPath)
+  if (watchedFolderPath.toLowerCase() === norm.toLowerCase() && activeFolderWatcher) return
+  stopWallpaperFolderWatch()
+  if (!existsSync(norm)) return
+  try {
+    watchedFolderPath = norm
+    activeFolderWatcher = watch(norm, () => {
+      if (folderWatchDebounce) clearTimeout(folderWatchDebounce)
+      folderWatchDebounce = setTimeout(() => {
+        for (const cb of folderChangeListeners) {
+          try {
+            cb(norm)
+          } catch {}
+        }
+      }, 450)
+    })
+  } catch {
+    watchedFolderPath = ''
+  }
+}
+
+// Rate-limit concurrent thumbnail generation so gallery grids don't block the main event loop
+let activeThumbJobs = 0
+const thumbWaitQueue: (() => void)[] = []
+
+async function runWithThumbSlot<T>(task: () => Promise<T>): Promise<T> {
+  if (activeThumbJobs >= 2) {
+    await new Promise<void>((resolve) => thumbWaitQueue.push(resolve))
+  }
+  activeThumbJobs++
+  try {
+    return await task()
+  } finally {
+    activeThumbJobs--
+    const next = thumbWaitQueue.shift()
+    if (next) next()
+  }
+}
 
 export type TransitionLifecycleState =
   | 'idle'
@@ -272,6 +344,203 @@ export function scanWallpaperFolder(folderPath: string): WallpaperItem[] {
   }
 }
 
+function formatAspectRatio(w: number, h: number): string {
+  if (!w || !h) return ''
+  const ratio = w / h
+  const known: [number, string][] = [
+    [16 / 9, '16:9'],
+    [16 / 10, '16:10'],
+    [21 / 9, '21:9'],
+    [32 / 9, '32:9'],
+    [3 / 2, '3:2'],
+    [4 / 3, '4:3'],
+    [5 / 4, '5:4'],
+    [1, '1:1'],
+    [9 / 16, '9:16'],
+    [9 / 19.5, '9:19.5']
+  ]
+  for (const [val, label] of known) {
+    if (Math.abs(ratio - val) < 0.025) return label
+  }
+  const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b))
+  const d = gcd(w, h)
+  const rw = Math.round(w / d)
+  const rh = Math.round(h / d)
+  if (rw <= 24 && rh <= 24) return `${rw}:${rh}`
+  return `${ratio.toFixed(2)}:1`
+}
+
+function parseImageDimensionsFromBuffer(buf: Buffer, ext: string): { width: number; height: number } | null {
+  try {
+    if (ext === '.png' && buf.length >= 24 && buf.toString('ascii', 1, 4) === 'PNG') {
+      const width = buf.readUInt32BE(16)
+      const height = buf.readUInt32BE(20)
+      if (width > 0 && height > 0) return { width, height }
+    }
+
+    if (ext === '.bmp' && buf.length >= 26 && buf.toString('ascii', 0, 2) === 'BM') {
+      const width = buf.readInt32LE(18)
+      const height = Math.abs(buf.readInt32LE(22))
+      if (width > 0 && height > 0) return { width, height }
+    }
+
+    if ((ext === '.jpg' || ext === '.jpeg') && buf.length >= 4 && buf[0] === 0xff && buf[1] === 0xd8) {
+      let i = 2
+      while (i + 9 < buf.length) {
+        if (buf[i] !== 0xff) {
+          i++
+          continue
+        }
+        const marker = buf[i + 1]
+        if (marker === 0xd9 || marker === 0xda) break
+        if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+          const height = buf.readUInt16BE(i + 5)
+          const width = buf.readUInt16BE(i + 7)
+          if (width > 0 && height > 0) return { width, height }
+        }
+        const segLen = buf.readUInt16BE(i + 2)
+        if (segLen < 2) break
+        i += 2 + segLen
+      }
+    }
+
+    if (ext === '.webp' && buf.length >= 30 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') {
+      const chunk = buf.toString('ascii', 12, 16)
+      if (chunk === 'VP8X' && buf.length >= 30) {
+        const wMinus1 = buf[24] | (buf[25] << 8) | (buf[26] << 16)
+        const hMinus1 = buf[27] | (buf[28] << 8) | (buf[29] << 16)
+        return { width: wMinus1 + 1, height: hMinus1 + 1 }
+      }
+      if (chunk === 'VP8 ' && buf.length >= 30) {
+        const width = buf.readUInt16LE(26) & 0x3fff
+        const height = buf.readUInt16LE(28) & 0x3fff
+        if (width > 0 && height > 0) return { width, height }
+      }
+      if (chunk === 'VP8L' && buf.length >= 25) {
+        const bits = buf.readUInt32LE(21)
+        const width = (bits & 0x3fff) + 1
+        const height = ((bits >> 14) & 0x3fff) + 1
+        if (width > 0 && height > 0) return { width, height }
+      }
+    }
+  } catch {
+    // fallback handled by caller
+  }
+  return null
+}
+
+/**
+ * Lightweight asynchronous image dimension & aspect-ratio lookup using header reads.
+ */
+export async function getWallpaperImageMetaAsync(
+  filePath: string
+): Promise<{ width?: number; height?: number; aspectRatio?: string; exists: boolean }> {
+  if (!filePath) return { exists: false }
+  try {
+    const fileStat = await stat(filePath)
+    if (!fileStat.isFile() || fileStat.size <= 0) return { exists: false }
+    const cacheKey = `${filePath}:${fileStat.mtimeMs}`
+    if (imageMetaCache.has(cacheKey)) {
+      return imageMetaCache.get(cacheKey)!
+    }
+
+    const ext = extname(filePath).toLowerCase()
+    let dims: { width: number; height: number } | null = null
+    let fh: Awaited<ReturnType<typeof open>> | null = null
+    try {
+      fh = await open(filePath, 'r')
+      const headerBuf = Buffer.alloc(65536)
+      const { bytesRead } = await fh.read(headerBuf, 0, headerBuf.length, 0)
+      dims = parseImageDimensionsFromBuffer(headerBuf.subarray(0, bytesRead), ext)
+    } finally {
+      if (fh) await fh.close()
+    }
+
+    if (!dims) {
+      const img = nativeImage.createFromPath(filePath)
+      if (!img.isEmpty()) {
+        const sz = img.getSize()
+        if (sz.width > 0 && sz.height > 0) dims = sz
+      }
+    }
+
+    const meta = dims
+      ? {
+          width: dims.width,
+          height: dims.height,
+          aspectRatio: formatAspectRatio(dims.width, dims.height),
+          exists: true
+        }
+      : { exists: true }
+
+    if (imageMetaCache.size >= MAX_META_ITEMS) {
+      const firstKey = imageMetaCache.keys().next().value
+      if (firstKey) imageMetaCache.delete(firstKey)
+    }
+    imageMetaCache.set(cacheKey, meta)
+    return meta
+  } catch {
+    return { exists: false }
+  }
+}
+
+/**
+ * Non-blocking asynchronous folder scan with path deduplication and yielding across large directories.
+ */
+export async function scanWallpaperFolderAsync(folderPath: string): Promise<WallpaperItem[]> {
+  if (!folderPath) return []
+  try {
+    const dirStat = await stat(folderPath)
+    if (!dirStat.isDirectory()) return []
+
+    const entries = await readdir(folderPath, { withFileTypes: true })
+    const items: WallpaperItem[] = []
+    const seenPaths = new Set<string>()
+    const BATCH_SIZE = 48
+
+    for (let i = 0; i < entries.length; i += BATCH_SIZE) {
+      const slice = entries.slice(i, i + BATCH_SIZE)
+      const results = await Promise.all(
+        slice.map(async (entry) => {
+          if (!entry.isFile()) return null
+          const ext = extname(entry.name).toLowerCase()
+          if (!SUPPORTED_EXTENSIONS.has(ext)) return null
+          const fullPath = resolve(join(folderPath, entry.name))
+          const normKey = fullPath.toLowerCase()
+          if (seenPaths.has(normKey)) return null
+          seenPaths.add(normKey)
+          try {
+            const fileStat = await stat(fullPath)
+            if (fileStat.size <= 0) return null
+            return {
+              id: `${fullPath}:${fileStat.mtimeMs}`,
+              name: basename(entry.name, ext),
+              fileName: entry.name,
+              filePath: fullPath,
+              fileSize: fileStat.size,
+              modifiedTime: fileStat.mtimeMs
+            } as WallpaperItem
+          } catch {
+            return null
+          }
+        })
+      )
+      for (const item of results) {
+        if (item) items.push(item)
+      }
+      if (i + BATCH_SIZE < entries.length) {
+        await new Promise<void>((r) => setImmediate(r))
+      }
+    }
+
+    items.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }))
+    return items
+  } catch (err) {
+    console.warn('[WallpaperGallery] Failed async directory scan:', err)
+    return []
+  }
+}
+
 /**
  * Generates or retrieves a lightweight base64 thumbnail for a wallpaper image.
  */
@@ -280,7 +549,8 @@ export function getWallpaperThumbnail(filePath: string): string | null {
 
   try {
     const ext = extname(filePath).toLowerCase()
-    if (!SUPPORTED_EXTENSIONS.has(ext)) return null
+    const isTranscoded = basename(filePath).toLowerCase() === 'transcodedwallpaper'
+    if (!isTranscoded && !SUPPORTED_EXTENSIONS.has(ext)) return null
 
     const stat = statSync(filePath)
     const cacheKey = `${filePath}:${stat.mtimeMs}`
@@ -318,20 +588,51 @@ export function getWallpaperThumbnail(filePath: string): string | null {
   }
 }
 
-function orderWithSelectedFirst(images: WallpaperItem[], selectedPath?: string): WallpaperItem[] {
-  if (!selectedPath || images.length <= 1) return images
-  const targetLower = selectedPath.toLowerCase()
-  const idx = images.findIndex((img) => img.filePath.toLowerCase() === targetLower)
-  if (idx > 0) {
-    const selected = images[idx]
-    const remaining = images.filter((_, i) => i !== idx)
-    return [selected, ...remaining]
-  }
-  return images
+/**
+ * Asynchronous, concurrency-limited thumbnail helper that prefers OS native shell thumbnails
+ * so loading large wallpaper folders does not block the main thread.
+ */
+export async function getWallpaperThumbnailAsync(filePath: string): Promise<string | null> {
+  if (!filePath) return null
+  const ext = extname(filePath).toLowerCase()
+  const isTranscoded = basename(filePath).toLowerCase() === 'transcodedwallpaper'
+  if (!isTranscoded && !SUPPORTED_EXTENSIONS.has(ext)) return null
+
+  return runWithThumbSlot(async () => {
+    try {
+      const fileStat = await stat(filePath)
+      const cacheKey = `${filePath}:${fileStat.mtimeMs}`
+      if (thumbnailCache.has(cacheKey)) {
+        return thumbnailCache.get(cacheKey)!
+      }
+
+      if (typeof nativeImage.createThumbnailFromPath === 'function') {
+        try {
+          const thumb = await nativeImage.createThumbnailFromPath(filePath, { width: 360, height: 225 })
+          if (thumb && !thumb.isEmpty()) {
+            const dataUrl = thumb.toDataURL()
+            if (thumbnailCache.size >= MAX_CACHE_ITEMS) {
+              const firstKey = thumbnailCache.keys().next().value
+              if (firstKey) thumbnailCache.delete(firstKey)
+            }
+            thumbnailCache.set(cacheKey, dataUrl)
+            return dataUrl
+          }
+        } catch {
+          // Fall back to direct decode on next event-loop tick
+        }
+      }
+
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      return getWallpaperThumbnail(filePath)
+    } catch {
+      return null
+    }
+  })
 }
 
 /**
- * Opens native Windows folder picker dialog and returns scanned images.
+ * Opens native Windows folder picker dialog and returns scanned images without reordering or freezing main thread.
  */
 export async function selectWallpaperFolder(window?: BrowserWindow | null): Promise<{
   canceled: boolean
@@ -357,11 +658,11 @@ export async function selectWallpaperFolder(window?: BrowserWindow | null): Prom
       return { canceled: true }
     }
 
-    const folderPath = result.filePaths[0]
+    const folderPath = resolve(result.filePaths[0])
     updatePreferences({ wallpaperFolderPath: folderPath })
+    watchWallpaperFolder(folderPath)
 
-    const rawImages = scanWallpaperFolder(folderPath)
-    const images = orderWithSelectedFirst(rawImages, prefs.selectedWallpaperPath)
+    const images = await scanWallpaperFolderAsync(folderPath)
     return {
       canceled: false,
       folderPath,
@@ -374,34 +675,38 @@ export async function selectWallpaperFolder(window?: BrowserWindow | null): Prom
 }
 
 /**
- * Gets wallpaper images from the saved folder or an explicit folder path.
+ * Gets wallpaper images asynchronously from the saved folder or an explicit folder path,
+ * preserving natural alphabetical ordering.
  */
-export function getSavedWallpaperImages(customFolder?: string): {
+export async function getSavedWallpaperImages(customFolder?: string): Promise<{
   success: boolean
   folderPath: string | null
   images: WallpaperItem[]
   error?: string
-} {
+}> {
   try {
     const prefs = getPreferences()
     const targetFolder = customFolder || prefs.wallpaperFolderPath
 
     if (!targetFolder) {
+      stopWallpaperFolderWatch()
       return { success: true, folderPath: null, images: [] }
     }
 
-    if (!existsSync(targetFolder)) {
+    const resolvedFolder = resolve(targetFolder)
+    if (!existsSync(resolvedFolder)) {
+      stopWallpaperFolderWatch()
       return {
         success: false,
-        folderPath: targetFolder,
+        folderPath: resolvedFolder,
         images: [],
         error: 'The saved wallpaper folder no longer exists or is inaccessible.'
       }
     }
 
-    const rawImages = scanWallpaperFolder(targetFolder)
-    const images = orderWithSelectedFirst(rawImages, prefs.selectedWallpaperPath)
-    return { success: true, folderPath: targetFolder, images }
+    watchWallpaperFolder(resolvedFolder)
+    const images = await scanWallpaperFolderAsync(resolvedFolder)
+    return { success: true, folderPath: resolvedFolder, images }
   } catch (err) {
     return { success: false, folderPath: null, images: [], error: String(err) }
   }
@@ -580,7 +885,9 @@ export async function applyWallpaperAsDesktop(
     if (transitionSucceeded) {
       resumeWallpaperMonitor(filePath)
       // Defer palette extraction slightly so main thread and renderer stay completely idle during wrap-up
-      setTimeout(() => {
+      if (deferredPaletteTimer) clearTimeout(deferredPaletteTimer)
+      deferredPaletteTimer = setTimeout(() => {
+        deferredPaletteTimer = null
         if (sessionId !== latestWallpaperSessionId) return
         const prefs = getPreferences()
         const win = getMainWindow()
@@ -615,6 +922,10 @@ function cleanUpActiveOverlay(): void {
  * Ensures any active transition overlay is cleaned up immediately and state reset to idle.
  */
 export function cleanUpWallpaperTransition(): void {
+  if (deferredPaletteTimer) {
+    clearTimeout(deferredPaletteTimer)
+    deferredPaletteTimer = null
+  }
   cleanUpActiveOverlay()
   transitionState = 'idle'
   resumeWallpaperMonitor()
@@ -628,8 +939,41 @@ export function getWallpaperTransitionState(): TransitionLifecycleState {
 }
 
 /**
- * Returns the currently active Windows desktop wallpaper path.
+ * Returns the currently active Windows desktop wallpaper path (authoritative OS source of truth).
  */
 export function getCurrentDesktopWallpaper(): string | null {
   return getWindowsWallpaperPath()
+}
+
+/**
+ * Resolves full authoritative metadata for the currently active Windows desktop wallpaper,
+ * including resolution and aspect ratio even if outside the current gallery folder.
+ */
+export async function getDesktopWallpaperState(): Promise<DesktopWallpaperState> {
+  const { filePath, source } = await resolveWindowsDesktopWallpaperAsync()
+  if (!filePath || !existsSync(filePath)) {
+    return { filePath: null, item: null, source }
+  }
+
+  try {
+    const resolved = resolve(filePath)
+    const st = await stat(resolved)
+    const ext = extname(resolved).toLowerCase()
+    const meta = await getWallpaperImageMetaAsync(resolved)
+    const baseName = basename(resolved, ext) || 'Desktop Wallpaper'
+    const item: WallpaperItem = {
+      id: `${resolved}:${st.mtimeMs}`,
+      name: baseName,
+      fileName: basename(resolved) || 'Current Desktop Wallpaper',
+      filePath: resolved,
+      fileSize: st.size,
+      modifiedTime: st.mtimeMs,
+      width: meta.width,
+      height: meta.height,
+      aspectRatio: meta.aspectRatio
+    }
+    return { filePath: resolved, item, source }
+  } catch {
+    return { filePath, item: null, source }
+  }
 }

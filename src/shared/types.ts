@@ -18,7 +18,150 @@ export type ExpandedTab =
 
 export type PowerAction = 'lock' | 'sleep' | 'restart' | 'shutdown'
 
-export type QuickSettingTarget = 'wifi' | 'bluetooth' | 'audio' | 'nightlight'
+export interface ClosableAppWindow {
+  pid: number
+  processName: string
+  title: string
+  exePath?: string
+  hwndCount: number
+}
+
+export interface CloseAllAppsResult {
+  success: boolean
+  requestedCount: number
+  closedCount: number
+  remainingCount: number
+  closed: { pid: number; processName: string; title: string }[]
+  remainedOpen: { pid: number; processName: string; title: string }[]
+  message: string
+}
+
+export type AppGroupIconId =
+  | 'layers'
+  | 'book'
+  | 'code'
+  | 'gamepad'
+  | 'briefcase'
+  | 'rocket'
+  | 'music'
+  | 'sparkles'
+
+export interface AppGroupMember {
+  appId: string
+  name: string
+  launchType: 'exe' | 'shortcut' | 'aumid'
+  target: string
+  exePath?: string
+  exeName?: string
+  appIdAumid?: string
+  iconDataUrl?: string
+  installed?: boolean
+}
+
+export interface AppGroupProfile {
+  id: string
+  name: string
+  icon: AppGroupIconId
+  apps: AppGroupMember[]
+  allowDuplicates?: boolean
+  createdAt: number
+  updatedAt: number
+  lastLaunchedAt?: number
+}
+
+export interface AppGroupLaunchItemResult {
+  appId: string
+  name: string
+  status: 'launched' | 'already-running' | 'missing' | 'failed'
+  message: string
+}
+
+export interface AppGroupLaunchProgress {
+  profileId: string
+  profileName: string
+  current: number
+  total: number
+  appName: string
+}
+
+export interface AppGroupLaunchResult {
+  success: boolean
+  profileId: string
+  profileName: string
+  results: AppGroupLaunchItemResult[]
+  launchedCount: number
+  alreadyRunningCount: number
+  missingCount: number
+  failedCount: number
+  message: string
+}
+
+export type QuickSettingTarget = 'wifi' | 'bluetooth' | 'audio' | 'energysaver' | 'darkmode'
+
+export interface WifiState {
+  enabled: boolean
+  connected: boolean
+  ssid: string | null
+  signal: number
+  status: 'Connected' | 'Disconnected' | 'Off' | 'Unavailable' | string
+  hasAdapter: boolean
+  internet?: boolean
+  diagnosticSource?: string
+}
+
+export interface BluetoothState {
+  enabled: boolean
+  hasHardware: boolean
+  status: 'On' | 'Off' | 'Unavailable' | string
+  connectedDevice?: string | null
+}
+
+export interface AudioQuickState {
+  defaultOutputName: string
+  masterVolume: number
+  isMuted: boolean
+}
+
+export interface DarkModeState {
+  enabled: boolean
+  appsUseLightTheme: number
+  systemUsesLightTheme: number
+}
+
+export interface EnergySaverState {
+  enabled: boolean
+  supported: boolean
+  batteryPercent: number
+  isPluggedIn: boolean
+}
+
+export interface QuickSettingsState {
+  wifi: WifiState
+  bluetooth: BluetoothState
+  audio: AudioQuickState
+  darkMode: DarkModeState
+  energySaver: EnergySaverState
+  timestamp: number
+}
+
+export interface WifiNetworkItem {
+  ssid: string
+  signal: number
+  auth: string
+  isConnected?: boolean
+}
+
+export interface BluetoothDeviceItem {
+  id: string
+  name: string
+  isConnected: boolean
+}
+
+export interface AudioOutputDeviceItem {
+  id: string
+  name: string
+  isDefault: boolean
+}
 
 export interface CalendarEvent {
   id: string
@@ -75,7 +218,31 @@ export interface WallpaperItem {
   filePath: string
   fileSize: number
   modifiedTime: number
+  width?: number
+  height?: number
+  aspectRatio?: string
   thumbnailUrl?: string
+}
+
+export interface DesktopWallpaperState {
+  filePath: string | null
+  item: WallpaperItem | null
+  source: string
+}
+
+export interface IntegrationsPreferences {
+  wifi: boolean
+  bluetooth: boolean
+  audio: boolean
+  media: boolean
+  energySaver: boolean
+  systemStats: boolean
+  clipboard: boolean
+  wallpaper: boolean
+}
+
+export interface ClipboardPrivacyPreferences {
+  excludeSensitive: boolean
 }
 
 export interface UserPreferences {
@@ -87,6 +254,27 @@ export interface UserPreferences {
   manualAccentColor: string
   wallpaperFolderPath?: string
   selectedWallpaperPath?: string
+  setupCompleted?: boolean
+  launchAtStartup?: boolean
+  integrations?: IntegrationsPreferences
+  clipboardPrivacy?: ClipboardPrivacyPreferences
+}
+
+export interface SetupCapabilityItem {
+  id: keyof IntegrationsPreferences | 'launchAtStartup'
+  title: string
+  description: string
+  supported: boolean
+  enabled: boolean
+  liveStatus?: string
+  requiresConfig?: boolean
+  limitationNotice?: string
+}
+
+export interface SetupState {
+  preferences: UserPreferences
+  capabilities: SetupCapabilityItem[]
+  isFirstLaunch: boolean
 }
 
 export interface BatteryState {
@@ -143,8 +331,66 @@ export interface ClipboardItem {
   text: string
   preview: string
   timestamp: number
-  type: 'url' | 'code' | 'text'
+  type: 'url' | 'code' | 'text' | 'image' | 'files'
   charCount: number
+  imageDataUrl?: string
+  thumbnailDataUrl?: string
+  imagePath?: string
+  imageWidth?: number
+  imageHeight?: number
+  imageBytes?: number
+  sourceFormat?: string
+  files?: string[]
+  fileCount?: number
+  totalBytes?: number
+  sha256?: string
+  pinned?: boolean
+}
+
+export type DiscoveredAppKind = 'desktop' | 'store' | 'shortcut' | 'executable' | 'system'
+
+export interface DiscoveredApp {
+  id: string
+  name: string
+  kind: DiscoveredAppKind
+  source: string
+  target: string
+  launchType: 'exe' | 'shortcut' | 'aumid'
+  arguments?: string
+  workingDirectory?: string
+  exePath?: string
+  exeName?: string
+  appId?: string
+  aliases?: string[]
+  publisher?: string
+  installLocation?: string
+  iconDataUrl?: string
+  starred?: boolean
+  launchCount: number
+  localLaunchCount?: number
+  lastUsedAt?: number
+  isStandaloneExe?: boolean
+}
+
+export interface AppSearchMatch {
+  app: DiscoveredApp
+  score: number
+  matchReason: string
+  isBestMatch?: boolean
+}
+
+export interface AppsIndexResponse {
+  apps: DiscoveredApp[]
+  quickLaunchIds: string[]
+  indexing: boolean
+  lastRefreshedAt: number
+  sourcesSummary?: {
+    startMenuCount: number
+    storeCount: number
+    appPathsCount: number
+    registryCount: number
+    indexedExeCount: number
+  }
 }
 
 export interface AppShortcut {
@@ -167,6 +413,16 @@ export interface CommandItem {
   shortcut?: string
 }
 
+export interface MediaArtworkPalette {
+  hash: string
+  accent: string
+  accentMuted: string
+  backdropStart: string
+  backdropEnd: string
+  textOnAccent: string
+  isNeutral: boolean
+}
+
 export type MediaControlAction =
   | 'toggle'
   | 'play'
@@ -181,6 +437,7 @@ export type MediaControlAction =
   | 'mute'
   | 'app-volume'
   | 'app-mute'
+  | 'select-session'
 
 export interface MediaSourceItem {
   id: string
@@ -191,6 +448,8 @@ export interface MediaSourceItem {
   artist: string
   album?: string
   thumbnailUrl?: string
+  artworkHash?: string
+  artworkPalette?: MediaArtworkPalette
   status: 'Playing' | 'Paused' | 'Audible' | 'Audio Active' | 'Idle Audio' | 'Closed' | string
   isPlaying: boolean
   isAudioActive: boolean
@@ -218,6 +477,8 @@ export interface MediaSessionItem {
   artist: string
   album?: string
   thumbnailUrl?: string
+  artworkHash?: string
+  artworkPalette?: MediaArtworkPalette
   status: 'Playing' | 'Paused' | 'Stopped' | 'Closed' | string
   isPlaying: boolean
   positionSec: number
@@ -260,6 +521,9 @@ export interface MediaState {
   title: string
   artist: string
   album?: string
+  thumbnailUrl?: string
+  artworkHash?: string
+  artworkPalette?: MediaArtworkPalette
   durationSec: number
   positionSec: number
   app?: string
@@ -302,6 +566,7 @@ export interface SurfaceBounds {
 export interface IsDeluluAPI {
   // Window management
   setIslandMode: (mode: IslandMode) => Promise<void>
+  setActiveTab?: (tab: string) => Promise<void>
   getIslandMode: () => Promise<IslandMode>
   onIslandModeChanged: (callback: (mode: IslandMode) => void) => () => void
   onIslandReveal: (callback: () => void) => () => void
@@ -321,18 +586,49 @@ export interface IsDeluluAPI {
 
   // Quick Controls & Power Actions
   executePowerAction?: (action: PowerAction) => Promise<ActionResult>
+  getClosableApps?: () => Promise<ClosableAppWindow[]>
+  closeAllUserApps?: (targetPids?: number[]) => Promise<CloseAllAppsResult>
+  getAppGroups?: () => Promise<AppGroupProfile[]>
+  saveAppGroup?: (
+    profile: Omit<AppGroupProfile, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
+  ) => Promise<AppGroupProfile[]>
+  deleteAppGroup?: (profileId: string) => Promise<AppGroupProfile[]>
+  launchAppGroup?: (profileId: string) => Promise<AppGroupLaunchResult>
+  onAppGroupLaunchProgress?: (callback: (progress: AppGroupLaunchProgress) => void) => () => void
   openQuickSetting?: (target: QuickSettingTarget) => Promise<ActionResult>
   setMasterVolume?: (volume: number) => Promise<boolean>
+  getQuickSettingsState?: () => Promise<QuickSettingsState>
+  toggleQuickSettingAction?: (
+    target: 'wifi' | 'bluetooth' | 'darkmode' | 'energysaver',
+    value?: boolean
+  ) => Promise<QuickSettingsState>
+  getWifiNetworks?: () => Promise<WifiNetworkItem[]>
+  connectWifi?: (ssid: string, password?: string) => Promise<{ success: boolean; message?: string }>
+  disconnectWifi?: () => Promise<boolean>
+  getBluetoothDevices?: () => Promise<BluetoothDeviceItem[]>
+  getAudioOutputsList?: () => Promise<AudioOutputDeviceItem[]>
+  setAudioOutputDevice?: (deviceId: string) => Promise<boolean>
+  onQuickSettingsUpdate?: (callback: (state: QuickSettingsState) => void) => () => void
 
   // Clipboard operations
   getClipboardHistory: () => Promise<ClipboardItem[]>
   copyText: (text: string) => Promise<boolean>
+  copyImage?: (dataUrl: string) => Promise<boolean>
+  copyClipboardItem?: (id: string) => Promise<boolean>
+  getClipboardImagePreview?: (id: string) => Promise<string | null>
+  togglePinClipboardItem?: (id: string) => Promise<ClipboardItem[]>
+  removeClipboardItem?: (id: string) => Promise<ClipboardItem[]>
   clearClipboard: () => Promise<boolean>
   onClipboardUpdate: (callback: (items: ClipboardItem[]) => void) => () => void
 
   // Launching & desktop integration
   launchShortcut: (shortcutId: string, target?: string) => Promise<ActionResult>
   runCommand: (commandId: string) => Promise<ActionResult>
+  getInstalledApps?: (forceRefresh?: boolean) => Promise<AppsIndexResponse>
+  searchInstalledApps?: (query: string) => Promise<AppSearchMatch[]>
+  launchApp?: (appId: string) => Promise<ActionResult>
+  toggleStarApp?: (appId: string) => Promise<AppsIndexResponse>
+  onAppsIndexUpdate?: (callback: (data: AppsIndexResponse) => void) => () => void
 
   // Media
   getMediaState: () => Promise<MediaState>
@@ -342,6 +638,7 @@ export interface IsDeluluAPI {
     sessionId?: string,
     processId?: number
   ) => Promise<MediaState>
+  selectMediaSource?: (sessionId: string) => Promise<MediaState>
   onMediaStateUpdate: (callback: (media: MediaState) => void) => () => void
 
   // Routines
@@ -380,6 +677,12 @@ export interface IsDeluluAPI {
     message?: string
   }>
   getCurrentDesktopWallpaper: () => Promise<string | null>
+  getDesktopWallpaperState?: () => Promise<DesktopWallpaperState>
+  getWallpaperImageMeta?: (
+    filePath: string
+  ) => Promise<{ width?: number; height?: number; aspectRatio?: string; exists: boolean }>
+  onDesktopWallpaperChanged?: (callback: (state: DesktopWallpaperState) => void) => () => void
+  onWallpaperFolderChanged?: (callback: (data: { folderPath: string }) => void) => () => void
   getWallpaperTransitionState?: () => Promise<string>
 
   // Battery & Notification System
@@ -411,6 +714,15 @@ export interface IsDeluluAPI {
   toggleForceVisibleDebug: () => Promise<boolean>
   getDebugStatus: () => Promise<DebugStatus>
   onForceVisibleChanged: (callback: (isForced: boolean) => void) => () => void
+
+  // Setup & Onboarding Wizard
+  getSetupState?: () => Promise<SetupState>
+  completeSetup?: (prefs: Partial<UserPreferences>) => Promise<UserPreferences>
+  skipSetup?: () => Promise<UserPreferences>
+  openSetupWindow?: () => Promise<void>
+  closeSetupWindow?: () => Promise<void>
+  minimizeSetupWindow?: () => Promise<void>
+  clearClipboardHistory?: () => Promise<boolean>
 }
 
 export interface DebugStatus {

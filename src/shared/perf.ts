@@ -8,7 +8,6 @@ import { PerfMilestone, AnimationMetrics } from './types'
 class PerformanceTracker {
   private startTime: number = Date.now()
   private milestones: PerfMilestone[] = []
-  private isFinalized: boolean = false
 
   constructor() {
     this.record('app_process_start')
@@ -89,9 +88,15 @@ export class AnimationFrameProfiler {
   private lastFrameTime = 0
   private frameDeltas: number[] = []
   private rafId: number | null = null
+  private sessionId = 0
 
   public start(name: string): void {
     if (typeof requestAnimationFrame === 'undefined') return
+    if (this.rafId !== null && typeof cancelAnimationFrame !== 'undefined') {
+      cancelAnimationFrame(this.rafId)
+      this.rafId = null
+    }
+    const sid = ++this.sessionId
     this.name = name
     this.active = true
     this.frameDeltas = []
@@ -99,7 +104,7 @@ export class AnimationFrameProfiler {
     this.lastFrameTime = performance.now()
 
     const onFrame = (now: number): void => {
-      if (!this.active) return
+      if (!this.active || this.sessionId !== sid) return
       const delta = now - this.lastFrameTime
       if (delta > 0) {
         this.lastFrameTime = now
@@ -115,6 +120,7 @@ export class AnimationFrameProfiler {
   public stop(): AnimationMetrics | null {
     if (!this.active || typeof cancelAnimationFrame === 'undefined') return null
     this.active = false
+    this.sessionId++
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId)
       this.rafId = null

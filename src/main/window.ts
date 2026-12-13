@@ -17,6 +17,15 @@ let isWelcomeOngoing = false
 let isRendererReady = false
 let isWindowReadyToShow = false
 let initialWindowShown = false
+let readyFallbackTimer: NodeJS.Timeout | null = null
+let hideTransitionTimer: NodeJS.Timeout | null = null
+
+function clearHideTransitionTimer(): void {
+  if (hideTransitionTimer) {
+    clearTimeout(hideTransitionTimer)
+    hideTransitionTimer = null
+  }
+}
 
 // Cached primary display work area to avoid expensive continuous native OS display enumeration
 let cachedPrimaryWorkArea = { x: 0, y: 0, width: 1920, height: 1080 }
@@ -32,6 +41,31 @@ export function updateCachedDisplayMetrics(): void {
     cachedPrimaryBounds = primaryDisplay.bounds
     cachedCenterX = cachedPrimaryBounds.x + cachedPrimaryBounds.width / 2
   } catch {}
+}
+
+let cachedIsPinned = false
+const windowModeListeners = new Set<(mode: IslandMode) => void>()
+
+export function onWindowModeChange(listener: (mode: IslandMode) => void): () => void {
+  windowModeListeners.add(listener)
+  return () => {
+    windowModeListeners.delete(listener)
+  }
+}
+
+function notifyWindowModeChange(mode: IslandMode): void {
+  for (const listener of windowModeListeners) {
+    try {
+      listener(mode)
+    } catch {}
+  }
+}
+
+export function setWindowPinnedState(pinned: boolean): void {
+  cachedIsPinned = pinned
+  if (!pinned && !isNotificationOngoing() && !forceVisibleDebug && !activationTimer && mainWindow && !mainWindow.isDestroyed()) {
+    startActivationMonitor()
+  }
 }
 
 export function updateActiveSurfaceRect(rect: { x: number; y: number; width: number; height: number } | null): void {
@@ -52,17 +86,27 @@ function maybeShowInitialWindow(): void {
   perfTracker.record('first_interactive_frame')
 
   const prefs = getPreferences()
+  if (!prefs.setupCompleted) {
+    currentMode = 'hidden'
+    enforceCenteredPosition('hidden')
+    mainWindow.hide()
+    console.log('[is-delulu:window] Initial launch: setup wizard pending, keeping island hidden')
+    return
+  }
+
   if (!hasShownWelcomeInSession) {
     showIslandWindowForWelcome()
     console.log('[is-delulu:window] Showing window on startup for welcome sequence (renderer ready handshake)')
   } else if (prefs.isPinned || forceVisibleDebug) {
     currentMode = 'collapsed'
+    notifyWindowModeChange('collapsed')
     enforceCenteredPosition('collapsed')
     mainWindow.showInactive()
     mainWindow.setIgnoreMouseEvents(true, { forward: true })
     console.log('[is-delulu:window] Showing window on startup (pinned or debug)')
   } else {
     currentMode = 'hidden'
+    notifyWindowModeChange('hidden')
     enforceCenteredPosition('hidden')
     mainWindow.hide()
     mainWindow.webContents.send('island:mode-changed', 'hidden')
@@ -95,6 +139,7 @@ export function showIslandWindowForWelcome(): void {
   perfTracker.record('welcome_animation_start')
   isWelcomeOngoing = true
   currentMode = 'collapsed'
+  notifyWindowModeChange('collapsed')
   enforceCenteredPosition('collapsed')
   if (!mainWindow.isVisible()) {
     mainWindow.showInactive()
@@ -146,8 +191,10 @@ export function createMainWindow(): BrowserWindow {
     updateCachedDisplayMetrics()
   }
 
-  const initialWidth = WINDOW_CONFIG.width
-  const initialHeight = WINDOW_CONFIG.height
+  const availableWidth = cachedPrimaryWorkArea.width || cachedPrimaryBounds.width || WINDOW_CONFIG.width
+  const availableHeight = cachedPrimaryWorkArea.height || cachedPrimaryBounds.height || WINDOW_CONFIG.height
+  const initialWidth = Math.min(WINDOW_CONFIG.width, Math.max(320, availableWidth))
+  const initialHeight = Math.min(WINDOW_CONFIG.height, Math.max(240, availableHeight))
   const initialX = Math.round(cachedPrimaryBounds.x + (cachedPrimaryBounds.width - initialWidth) / 2)
   const initialY = cachedPrimaryBounds.y + WINDOW_CONFIG.topOffset
 
@@ -195,7 +242,9 @@ export function createMainWindow(): BrowserWindow {
     maybeShowInitialWindow()
 
     // Safety fallback: if renderer handshake does not arrive within 1200ms, proceed
-    setTimeout(() => {
+    if (readyFallbackTimer) clearTimeout(readyFallbackTimer)
+    readyFallbackTimer = setTimeout(() => {
+      readyFallbackTimer = null
       if (!initialWindowShown) {
         console.warn('[is-delulu:window] Renderer ready timeout, falling back to showing window')
         isRendererReady = true
@@ -252,6 +301,19 @@ export function createMainWindow(): BrowserWindow {
   screen.on('display-added', handleDisplayChange)
   screen.on('display-removed', handleDisplayChange)
 
+  mainWindow.on('closed', () => {
+    stopActivationMonitor()
+    clearHideTransitionTimer()
+    if (readyFallbackTimer) {
+      clearTimeout(readyFallbackTimer)
+      readyFallbackTimer = null
+    }
+    screen.removeListener('display-metrics-changed', handleDisplayChange)
+    screen.removeListener('display-added', handleDisplayChange)
+    screen.removeListener('display-removed', handleDisplayChange)
+    mainWindow = null
+  })
+
   // Load renderer
   if (process.env['ELECTRON_RENDERER_URL']) {
     console.log('[is-delulu:window] Loading Vite development server:', process.env['ELECTRON_RENDERER_URL'])
@@ -275,8 +337,10 @@ export function enforceCenteredPosition(_mode: IslandMode = currentMode): void {
     updateCachedDisplayMetrics()
   }
 
-  const targetWidth = WINDOW_CONFIG.width
-  const targetHeight = WINDOW_CONFIG.height
+  const availableWidth = cachedPrimaryWorkArea.width || cachedPrimaryBounds.width || WINDOW_CONFIG.width
+  const availableHeight = cachedPrimaryWorkArea.height || cachedPrimaryBounds.height || WINDOW_CONFIG.height
+  const targetWidth = Math.min(WINDOW_CONFIG.width, Math.max(320, availableWidth))
+  const targetHeight = Math.min(WINDOW_CONFIG.height, Math.max(240, availableHeight))
   const targetX = Math.round(cachedPrimaryBounds.x + (cachedPrimaryBounds.width - targetWidth) / 2)
   const targetY = cachedPrimaryBounds.y + WINDOW_CONFIG.topOffset
 
@@ -304,6 +368,8 @@ export const resetIslandPosition = enforceCenteredPosition
 export function setIslandWindowMode(mode: IslandMode): void {
   if (!mainWindow || mainWindow.isDestroyed()) return
   currentMode = mode
+  notifyWindowModeChange(mode)
+  clearHideTransitionTimer()
 
   console.log(`[is-delulu:window] Mode set to '${mode}'. Current visible: ${mainWindow.isVisible()}`)
 
@@ -319,7 +385,8 @@ export function setIslandWindowMode(mode: IslandMode): void {
     if (!forceVisibleDebug && !isNotificationOngoing()) {
       mainWindow.setIgnoreMouseEvents(true, { forward: true })
       // Allow the smooth collapse animation into the top border to finish before native hide
-      setTimeout(() => {
+      hideTransitionTimer = setTimeout(() => {
+        hideTransitionTimer = null
         if (
           currentMode === 'hidden' &&
           mainWindow &&
@@ -337,6 +404,9 @@ export function setIslandWindowMode(mode: IslandMode): void {
   enforceCenteredPosition(mode)
 
   if (mode === 'expanded') {
+    if (!mainWindow.isVisible()) {
+      mainWindow.showInactive()
+    }
     mainWindow.setIgnoreMouseEvents(false)
   } else if (!mainWindow.isVisible()) {
     mainWindow.showInactive()
@@ -363,6 +433,12 @@ export function showNotificationWindow(
   type: 'charging' | 'energy_saver' | 'low_battery' = 'charging'
 ): void {
   if (!mainWindow || mainWindow.isDestroyed()) return
+  if (currentMode === 'expanded') {
+    console.log(
+      `[WINDOW ${Date.now()}] [is-delulu:window] showNotificationWindow(${type}) skipped: island is expanded`
+    )
+    return
+  }
   activeNotificationType = type
   isChargingNotificationActive = type === 'charging'
   // Transfer from welcome ongoing to charging notification ongoing
@@ -388,7 +464,12 @@ export function hideNotificationWindow(): void {
   isChargingNotificationActive = false
   isWelcomeOngoing = false
   if (!mainWindow || mainWindow.isDestroyed()) return
+  if (currentMode === 'expanded') {
+    console.log(`[WINDOW ${Date.now()}] [is-delulu:window] hideNotificationWindow skipped: island is expanded`)
+    return
+  }
   const prefs = getPreferences()
+  cachedIsPinned = Boolean(prefs.isPinned)
   if (prefs.isPinned || forceVisibleDebug) {
     console.log(`[WINDOW ${Date.now()}] [is-delulu:window] hideNotificationWindow skipped: pinned or forceVisible`)
     return
@@ -396,11 +477,15 @@ export function hideNotificationWindow(): void {
 
   // Conclude notification: ensure the island is hidden and window is non-interactive
   currentMode = 'hidden'
+  notifyWindowModeChange('hidden')
   isHoverInWindowOrZone = false
   mainWindow.setIgnoreMouseEvents(true, { forward: true })
   mainWindow.webContents.send('island:mode-changed', 'hidden')
   mainWindow.hide()
   console.log(`[WINDOW ${Date.now()}] [is-delulu:window] Native window hidden after notification finished`)
+  if (!activationTimer) {
+    startActivationMonitor()
+  }
 }
 
 export function showChargingNotificationWindow(): void {
@@ -414,6 +499,7 @@ export function hideChargingNotificationWindow(): void {
 export function showIslandWindow(targetMode: IslandMode = 'collapsed'): void {
   if (!mainWindow || mainWindow.isDestroyed()) return
   currentMode = targetMode
+  notifyWindowModeChange(targetMode)
   enforceCenteredPosition(targetMode)
   if (targetMode === 'expanded') {
     mainWindow.setIgnoreMouseEvents(false)
@@ -437,6 +523,7 @@ export function hideIslandWindow(): void {
   if (prefs.isPinned) return // Respect pinned state
 
   currentMode = 'hidden'
+  notifyWindowModeChange('hidden')
   isHoverInWindowOrZone = false
   liveSurfaceRect = null
   const pt = mockCursorPoint || screen.getCursorScreenPoint()
@@ -447,7 +534,9 @@ export function hideIslandWindow(): void {
 
   mainWindow.setIgnoreMouseEvents(true, { forward: true })
   mainWindow.webContents.send('island:mode-changed', 'hidden')
-  setTimeout(() => {
+  clearHideTransitionTimer()
+  hideTransitionTimer = setTimeout(() => {
+    hideTransitionTimer = null
     if (
       currentMode === 'hidden' &&
       mainWindow &&
@@ -474,9 +563,10 @@ export function setMockCursorPoint(pt: { x: number; y: number } | null): void {
 }
 
 export function startActivationMonitor(): void {
-  if (activationTimer) clearInterval(activationTimer)
+  stopActivationMonitor()
 
   updateCachedDisplayMetrics()
+  cachedIsPinned = Boolean(getPreferences().isPinned)
 
   // Initialize wasInActivationZone so cursor already at ceiling doesn't immediately fire on boot
   const initialPt = mockCursorPoint || screen.getCursorScreenPoint()
@@ -485,13 +575,15 @@ export function startActivationMonitor(): void {
     initialPt.y <= cachedPrimaryBounds.y + 4 &&
     Math.abs(initialPt.x - cachedCenterX) <= 100
 
-  activationTimer = setInterval(() => {
+  const scheduleNext = (delayMs: number): void => {
+    activationTimer = setTimeout(tickActivation, delayMs)
+  }
+
+  const tickActivation = (): void => {
+    activationTimer = null
     if (!mainWindow || mainWindow.isDestroyed()) return
 
-    const prefs = getPreferences()
     if (isNotificationOngoing()) {
-      // While a notification is playing, the native window must remain visible
-      // and click-through, but we must NOT trigger normal hover activation or surface tracking.
       if (!mainWindow.isVisible()) {
         mainWindow.showInactive()
         mainWindow.setIgnoreMouseEvents(true, { forward: true })
@@ -499,8 +591,7 @@ export function startActivationMonitor(): void {
       return
     }
 
-    if (prefs.isPinned || forceVisibleDebug) {
-      // Pinned/Debug: keep visible
+    if (cachedIsPinned || forceVisibleDebug) {
       if (!mainWindow.isVisible()) {
         mainWindow.showInactive()
         mainWindow.setIgnoreMouseEvents(true, { forward: true })
@@ -512,9 +603,7 @@ export function startActivationMonitor(): void {
     const centerX = cachedCenterX
     const pt = mockCursorPoint || screen.getCursorScreenPoint()
 
-    // 1. Strict Top-Edge Activation Zone:
-    // Physical top ceiling of primary display: pt.y >= bounds.y && pt.y <= bounds.y + 4 (4px depth)
-    // Centered horizontally: Math.abs(pt.x - centerX) <= 100 (200px wide slot)
+    // 1. Strict Top-Edge Activation Zone (4px ceiling, +-100px horizontal center)
     const inTopEdgeActivationZone =
       pt.y >= bounds.y &&
       pt.y <= bounds.y + 4 &&
@@ -523,8 +612,6 @@ export function startActivationMonitor(): void {
     const isEdgeTriggeredActivation = inTopEdgeActivationZone && !wasInActivationZone
     wasInActivationZone = inTopEdgeActivationZone
 
-    // While HIDDEN: ONLY the genuine top-edge activation transition can reveal the island!
-    // NEVER evaluate inSurface when hidden to prevent false activation near browser tabs or toolbars.
     if (currentMode === 'hidden' || !mainWindow.isVisible()) {
       if (isEdgeTriggeredActivation) {
         console.log(`[is-delulu:hover] Genuine top-edge transition at (${pt.x}, ${pt.y}). Revealing pill!`)
@@ -538,7 +625,10 @@ export function startActivationMonitor(): void {
         mainWindow.webContents.send('island:reveal')
         mainWindow.webContents.send('island:hover-state', true)
         isHoverInWindowOrZone = true
+        scheduleNext(65)
+        return
       }
+      scheduleNext(110)
       return
     }
 
@@ -580,12 +670,16 @@ export function startActivationMonitor(): void {
         mainWindow.setIgnoreMouseEvents(true, { forward: true })
       }
     }
-  }, 60)
+
+    scheduleNext(65)
+  }
+
+  scheduleNext(110)
 }
 
 export function stopActivationMonitor(): void {
   if (activationTimer) {
-    clearInterval(activationTimer)
+    clearTimeout(activationTimer)
     activationTimer = null
   }
 }

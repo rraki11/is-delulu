@@ -8,13 +8,13 @@ interface IslandPillProps {
 }
 
 export const IslandPill: React.FC<IslandPillProps> = ({ onExpand }) => {
-  const { preferences } = useIslandStore()
+  const clockFormat = useIslandStore((s) => s.preferences?.clockFormat)
   const [time, setTime] = useState<string>('')
 
   useEffect(() => {
     const updateTime = (): void => {
       const now = new Date()
-      const is12h = preferences?.clockFormat === '12h'
+      const is12h = clockFormat === '12h'
       setTime(
         now.toLocaleTimeString([], {
           hour: is12h ? 'numeric' : '2-digit',
@@ -26,7 +26,7 @@ export const IslandPill: React.FC<IslandPillProps> = ({ onExpand }) => {
     updateTime()
     const timer = setInterval(updateTime, 1000)
     return () => clearInterval(timer)
-  }, [preferences?.clockFormat])
+  }, [clockFormat])
 
   return (
     <motion.div

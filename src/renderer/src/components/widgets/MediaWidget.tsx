@@ -672,12 +672,27 @@ const EmptyMediaState: React.FC = () => (
 
 /* ── Root Widget ───────────────────────────────────────────────────── */
 export const MediaWidget: React.FC = () => {
-  const { mediaState, setMediaState, accentPalette } = useIslandStore()
+  const mediaState = useIslandStore((s) => s.mediaState)
+  const setMediaState = useIslandStore((s) => s.setMediaState)
+  const accentPalette = useIslandStore((s) => s.accentPalette)
   const [isPending, setIsPending] = useState(false)
 
   // Keep ref for callback closure stability
   const isPendingRef = useRef(isPending)
   isPendingRef.current = isPending
+  const isMountedRef = useRef(true)
+  const pendingResetTimerRef = useRef<NodeJS.Timeout | null>(null)
+
+  useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+      if (pendingResetTimerRef.current) {
+        clearTimeout(pendingResetTimerRef.current)
+        pendingResetTimerRef.current = null
+      }
+    }
+  }, [])
 
   /* Live palette — updates whenever accent mode or wallpaper changes */
   const palette: PaletteTokens = {
@@ -742,7 +757,13 @@ export const MediaWidget: React.FC = () => {
           setMediaState(updated)
         }
       } finally {
-        if (!isQuiet) setTimeout(() => setIsPending(false), 140)
+        if (!isQuiet) {
+          if (pendingResetTimerRef.current) clearTimeout(pendingResetTimerRef.current)
+          pendingResetTimerRef.current = setTimeout(() => {
+            pendingResetTimerRef.current = null
+            if (isMountedRef.current) setIsPending(false)
+          }, 140)
+        }
       }
     },
     [setMediaState]

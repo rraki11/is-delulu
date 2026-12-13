@@ -273,7 +273,7 @@ runTest('Volume Test 9: Complete Controls tab content fits within expanded heigh
   // ControlsWidget items:
   const row1Tiles = 56 // Wi-Fi, Bluetooth, Audio
   const gap1 = 12
-  const row2Tiles = 56 // Night Light, Dark Mode
+  const row2Tiles = 56 // Dark Mode, Energy Saver
   const gap2 = 12
   const row3Slider = 42 // Master Volume Slider
   const gap3 = 12

@@ -48,7 +48,7 @@ interface CalendarDayCell {
 }
 
 export const CalendarWidget: React.FC = () => {
-  const { preferences, setStatusMessage } = useIslandStore()
+  const setStatusMessage = useIslandStore((s) => s.setStatusMessage)
   const today = useMemo(() => new Date(), [])
   const todayKey = useMemo(() => formatDateKey(today), [today])
 

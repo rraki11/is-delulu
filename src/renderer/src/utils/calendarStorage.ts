@@ -56,7 +56,8 @@ export const loadCalendarEvents = (): CalendarEvent[] => {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(defaults))
       return defaults
     }
-    return JSON.parse(raw) as CalendarEvent[]
+    const parsed: unknown = JSON.parse(raw)
+    return Array.isArray(parsed) ? (parsed as CalendarEvent[]) : []
   } catch (err) {
     console.error('Failed to parse calendar events:', err)
     return []

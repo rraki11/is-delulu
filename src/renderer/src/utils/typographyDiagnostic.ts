@@ -158,8 +158,9 @@ if (typeof window !== 'undefined') {
   // Run lazily on idle in development mode to avoid blocking cold-start rendering
   if ((import.meta as { env?: { DEV?: boolean } }).env?.DEV) {
     const scheduleDiagnostic = () => {
-      document.fonts.ready.then(() => {
-        runTypographyDiagnostic().then((report) => {
+      document.fonts.ready
+        .then(() => runTypographyDiagnostic())
+        .then((report) => {
           console.group('[Typography Diagnostic]')
           console.log('Primary UI Font:', report.intendedPrimaryUIFont, report.sfProDisplayStatus ? '✓ LOADED' : '✗ FALLBACK')
           console.log('Monospace Font:', report.intendedMonospaceFont, report.googleSansCodeStatus ? '✓ LOADED' : '✗ FALLBACK')
@@ -185,7 +186,7 @@ if (typeof window !== 'undefined') {
           }
           console.groupEnd()
         })
-      })
+        .catch(() => {})
     }
 
     if (typeof window.requestIdleCallback === 'function') {

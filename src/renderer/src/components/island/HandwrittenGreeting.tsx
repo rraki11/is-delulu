@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import greetingPathsData from './greetingPaths.json'
 
 interface StrokeData {
@@ -49,9 +49,12 @@ export const HandwrittenGreeting: React.FC<HandwrittenGreetingProps> = ({
   isHolding = false
 }) => {
   const data = GREETING_MAP[greeting]
-  const prefersReducedMotion =
-    typeof window !== 'undefined' &&
-    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  const prefersReducedMotion = useMemo(
+    () =>
+      typeof window !== 'undefined' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+    []
+  )
 
   const [progress, setProgress] = useState<number>(() =>
     prefersReducedMotion ? 1 : 0

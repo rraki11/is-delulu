@@ -162,15 +162,22 @@ export function useChargingNotification(opts?: UseChargingNotificationOptions) {
 
   useEffect(() => {
     if (!window.isDelulu) return
+    let isMounted = true
+    let startupTimer: NodeJS.Timeout | null = null
 
     // 1. Initial battery read — treat as startup, never trigger notification
-    window.isDelulu.getBatteryState().then((initial) => {
-      setBatteryState(initial)
-      prevChargingRef.current = initial.isOnAC === true || initial.isCharging === true
-      setTimeout(() => {
-        isStartupRef.current = false
-      }, 2000)
-    })
+    window.isDelulu
+      .getBatteryState()
+      .then((initial) => {
+        if (!isMounted) return
+        setBatteryState(initial)
+        prevChargingRef.current = initial.isOnAC === true || initial.isCharging === true
+        startupTimer = setTimeout(() => {
+          startupTimer = null
+          if (isMounted) isStartupRef.current = false
+        }, 2000)
+      })
+      .catch(() => {})
 
     // 2. Direct charging event from main process
     const unsubCharging = window.isDelulu.onChargingTriggered
@@ -204,6 +211,8 @@ export function useChargingNotification(opts?: UseChargingNotificationOptions) {
     })
 
     return () => {
+      isMounted = false
+      if (startupTimer) clearTimeout(startupTimer)
       unsubCharging()
       unsubBattery()
       clearPhaseTimer()

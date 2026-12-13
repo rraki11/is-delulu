@@ -13,15 +13,33 @@ import {
   AccentPalette,
   BatteryState,
   WallpaperItem,
+  DesktopWallpaperState,
   AnimationMetrics,
   PowerAction,
-  QuickSettingTarget
+  QuickSettingTarget,
+  QuickSettingsState,
+  WifiNetworkItem,
+  BluetoothDeviceItem,
+  AudioOutputDeviceItem,
+  PerfMilestone,
+  SurfaceBounds,
+  SetupState,
+  AppsIndexResponse,
+  AppSearchMatch,
+  ClosableAppWindow,
+  CloseAllAppsResult,
+  AppGroupProfile,
+  AppGroupLaunchProgress,
+  AppGroupLaunchResult
 } from '../shared/types'
 
 const isDeluluAPI: IsDeluluAPI = {
   // Window management
   setIslandMode: (mode: IslandMode): Promise<void> => {
     return ipcRenderer.invoke('island:set-mode', mode)
+  },
+  setActiveTab: (tab: string): Promise<void> => {
+    return ipcRenderer.invoke('island:set-active-tab', tab)
   },
   getIslandMode: (): Promise<IslandMode> => {
     return ipcRenderer.invoke('island:get-mode')
@@ -71,7 +89,7 @@ const isDeluluAPI: IsDeluluAPI = {
   setIgnoreMouseEvents: (ignore: boolean, forward = true): Promise<void> => {
     return ipcRenderer.invoke('window:set-ignore-mouse-events', ignore, forward)
   },
-  updateSurfaceBounds: (bounds): Promise<void> => {
+  updateSurfaceBounds: (bounds: SurfaceBounds): Promise<void> => {
     return ipcRenderer.invoke('island:update-surface-bounds', bounds)
   },
 
@@ -96,11 +114,81 @@ const isDeluluAPI: IsDeluluAPI = {
   executePowerAction: (action: PowerAction): Promise<ActionResult> => {
     return ipcRenderer.invoke('power:execute', action)
   },
+  getClosableApps: (): Promise<ClosableAppWindow[]> => {
+    return ipcRenderer.invoke('power:list-closable-apps')
+  },
+  closeAllUserApps: (targetPids?: number[]): Promise<CloseAllAppsResult> => {
+    return ipcRenderer.invoke('power:close-all-apps', targetPids)
+  },
+  getAppGroups: (): Promise<AppGroupProfile[]> => {
+    return ipcRenderer.invoke('power:get-app-groups')
+  },
+  saveAppGroup: (
+    profile: Omit<AppGroupProfile, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
+  ): Promise<AppGroupProfile[]> => {
+    return ipcRenderer.invoke('power:save-app-group', profile)
+  },
+  deleteAppGroup: (profileId: string): Promise<AppGroupProfile[]> => {
+    return ipcRenderer.invoke('power:delete-app-group', profileId)
+  },
+  launchAppGroup: (profileId: string): Promise<AppGroupLaunchResult> => {
+    return ipcRenderer.invoke('power:launch-app-group', profileId)
+  },
+  onAppGroupLaunchProgress: (
+    callback: (progress: AppGroupLaunchProgress) => void
+  ): (() => void) => {
+    const handler = (
+      _event: Electron.IpcRendererEvent,
+      progress: AppGroupLaunchProgress
+    ): void => {
+      callback(progress)
+    }
+    ipcRenderer.on('power:app-group-progress', handler)
+    return () => {
+      ipcRenderer.removeListener('power:app-group-progress', handler)
+    }
+  },
   openQuickSetting: (target: QuickSettingTarget): Promise<ActionResult> => {
     return ipcRenderer.invoke('quicksettings:open', target)
   },
   setMasterVolume: (volume: number): Promise<boolean> => {
     return ipcRenderer.invoke('audio:set-master-volume', volume)
+  },
+  getQuickSettingsState: (): Promise<QuickSettingsState> => {
+    return ipcRenderer.invoke('quicksettings:get-state')
+  },
+  toggleQuickSettingAction: (
+    target: 'wifi' | 'bluetooth' | 'darkmode' | 'energysaver',
+    value?: boolean
+  ): Promise<QuickSettingsState> => {
+    return ipcRenderer.invoke('quicksettings:toggle', target, value)
+  },
+  getWifiNetworks: (): Promise<WifiNetworkItem[]> => {
+    return ipcRenderer.invoke('quicksettings:get-wifi-networks')
+  },
+  connectWifi: (ssid: string, password?: string): Promise<{ success: boolean; message?: string }> => {
+    return ipcRenderer.invoke('quicksettings:connect-wifi', ssid, password)
+  },
+  disconnectWifi: (): Promise<boolean> => {
+    return ipcRenderer.invoke('quicksettings:disconnect-wifi')
+  },
+  getBluetoothDevices: (): Promise<BluetoothDeviceItem[]> => {
+    return ipcRenderer.invoke('quicksettings:get-bluetooth-devices')
+  },
+  getAudioOutputsList: (): Promise<AudioOutputDeviceItem[]> => {
+    return ipcRenderer.invoke('quicksettings:get-audio-outputs')
+  },
+  setAudioOutputDevice: (deviceId: string): Promise<boolean> => {
+    return ipcRenderer.invoke('quicksettings:set-audio-output', deviceId)
+  },
+  onQuickSettingsUpdate: (callback: (state: QuickSettingsState) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, state: QuickSettingsState): void => {
+      callback(state)
+    }
+    ipcRenderer.on('quicksettings:update', handler)
+    return () => {
+      ipcRenderer.removeListener('quicksettings:update', handler)
+    }
   },
 
   // Clipboard operations
@@ -109,6 +197,21 @@ const isDeluluAPI: IsDeluluAPI = {
   },
   copyText: (text: string): Promise<boolean> => {
     return ipcRenderer.invoke('clipboard:copy', text)
+  },
+  copyImage: (dataUrl: string): Promise<boolean> => {
+    return ipcRenderer.invoke('clipboard:copy-image', dataUrl)
+  },
+  copyClipboardItem: (id: string): Promise<boolean> => {
+    return ipcRenderer.invoke('clipboard:copy-item', id)
+  },
+  getClipboardImagePreview: (id: string): Promise<string | null> => {
+    return ipcRenderer.invoke('clipboard:get-image-preview', id)
+  },
+  togglePinClipboardItem: (id: string): Promise<ClipboardItem[]> => {
+    return ipcRenderer.invoke('clipboard:toggle-pin', id)
+  },
+  removeClipboardItem: (id: string): Promise<ClipboardItem[]> => {
+    return ipcRenderer.invoke('clipboard:remove', id)
   },
   clearClipboard: (): Promise<boolean> => {
     return ipcRenderer.invoke('clipboard:clear')
@@ -130,6 +233,27 @@ const isDeluluAPI: IsDeluluAPI = {
   runCommand: (commandId: string): Promise<ActionResult> => {
     return ipcRenderer.invoke('launcher:run-command', commandId)
   },
+  getInstalledApps: (forceRefresh?: boolean): Promise<AppsIndexResponse> => {
+    return ipcRenderer.invoke('launcher:get-apps', forceRefresh)
+  },
+  searchInstalledApps: (query: string): Promise<AppSearchMatch[]> => {
+    return ipcRenderer.invoke('launcher:search-apps', query)
+  },
+  launchApp: (appId: string): Promise<ActionResult> => {
+    return ipcRenderer.invoke('launcher:launch-app', appId)
+  },
+  toggleStarApp: (appId: string): Promise<AppsIndexResponse> => {
+    return ipcRenderer.invoke('launcher:toggle-star', appId)
+  },
+  onAppsIndexUpdate: (callback: (data: AppsIndexResponse) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, data: AppsIndexResponse): void => {
+      callback(data)
+    }
+    ipcRenderer.on('launcher:apps-updated', handler)
+    return () => {
+      ipcRenderer.removeListener('launcher:apps-updated', handler)
+    }
+  },
 
   // Media
   getMediaState: (): Promise<MediaState> => {
@@ -142,6 +266,9 @@ const isDeluluAPI: IsDeluluAPI = {
     processId?: number
   ): Promise<MediaState> => {
     return ipcRenderer.invoke('media:control', action, value, sessionId, processId)
+  },
+  selectMediaSource: (sessionId: string): Promise<MediaState> => {
+    return ipcRenderer.invoke('media:select-source', sessionId)
   },
   onMediaStateUpdate: (callback: (media: MediaState) => void): (() => void) => {
     const handler = (_event: Electron.IpcRendererEvent, media: MediaState): void => {
@@ -241,6 +368,36 @@ const isDeluluAPI: IsDeluluAPI = {
   getCurrentDesktopWallpaper: (): Promise<string | null> => {
     return ipcRenderer.invoke('wallpaper:get-current-desktop')
   },
+  getDesktopWallpaperState: (): Promise<DesktopWallpaperState> => {
+    return ipcRenderer.invoke('wallpaper:get-desktop-state')
+  },
+  getWallpaperImageMeta: (
+    filePath: string
+  ): Promise<{ width?: number; height?: number; aspectRatio?: string; exists: boolean }> => {
+    return ipcRenderer.invoke('wallpaper:get-image-meta', filePath)
+  },
+  onDesktopWallpaperChanged: (
+    callback: (state: DesktopWallpaperState) => void
+  ): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, state: DesktopWallpaperState): void => {
+      callback(state)
+    }
+    ipcRenderer.on('wallpaper:desktop-changed', handler)
+    return () => {
+      ipcRenderer.removeListener('wallpaper:desktop-changed', handler)
+    }
+  },
+  onWallpaperFolderChanged: (
+    callback: (data: { folderPath: string }) => void
+  ): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, data: { folderPath: string }): void => {
+      callback(data)
+    }
+    ipcRenderer.on('wallpaper:folder-changed', handler)
+    return () => {
+      ipcRenderer.removeListener('wallpaper:folder-changed', handler)
+    }
+  },
   getWallpaperTransitionState: (): Promise<string> => {
     return ipcRenderer.invoke('wallpaper:get-transition-state')
   },
@@ -335,7 +492,7 @@ const isDeluluAPI: IsDeluluAPI = {
   notifyRendererReady: (): Promise<void> => {
     return ipcRenderer.invoke('app:renderer-ready')
   },
-  getPerfMilestones: () => {
+  getPerfMilestones: (): Promise<PerfMilestone[]> => {
     return ipcRenderer.invoke('debug:get-perf-milestones')
   },
   getMainStartTime: (): number => {
@@ -363,6 +520,29 @@ const isDeluluAPI: IsDeluluAPI = {
     return () => {
       ipcRenderer.removeListener('debug:force-visible-changed', handler)
     }
+  },
+
+  // Setup Wizard & Integration Management
+  getSetupState: (): Promise<SetupState> => {
+    return ipcRenderer.invoke('setup:get-state')
+  },
+  completeSetup: (prefs: Partial<UserPreferences>): Promise<UserPreferences> => {
+    return ipcRenderer.invoke('setup:complete', prefs)
+  },
+  skipSetup: (): Promise<UserPreferences> => {
+    return ipcRenderer.invoke('setup:skip')
+  },
+  openSetupWindow: (): Promise<void> => {
+    return ipcRenderer.invoke('setup:open')
+  },
+  closeSetupWindow: (): Promise<void> => {
+    return ipcRenderer.invoke('setup:close')
+  },
+  minimizeSetupWindow: (): Promise<void> => {
+    return ipcRenderer.invoke('setup:minimize')
+  },
+  clearClipboardHistory: (): Promise<boolean> => {
+    return ipcRenderer.invoke('setup:clear-clipboard')
   }
 }
 

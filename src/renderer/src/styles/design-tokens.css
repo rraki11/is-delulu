@@ -4,13 +4,14 @@
   --bg-primary: #101112;
   --bg-secondary: #17191B;
   --bg-tertiary: #202326;
-  --bg-card: rgba(23, 25, 27, 0.85);
-  --bg-card-hover: rgba(32, 35, 38, 0.95);
+  --bg-card: rgba(20, 22, 26, 0.78);
+  --bg-card-hover: rgba(28, 31, 37, 0.88);
   --bg-pill: #000000;
-  --bg-panel: rgba(16, 17, 18, 0.94);
-  --bg-input: rgba(32, 35, 38, 0.85);
+  --bg-panel: #000000;
+  --bg-input: rgba(22, 24, 29, 0.80);
 
   /* Shared Adaptive Wallpaper Tokens (Authoritative Theme Source) */
+  --accent-rgb: 215, 181, 109;
   --wallpaper-accent-primary: #D7B56D;
   --wallpaper-accent-secondary: #8B5CF6;
   --wallpaper-accent-tertiary: #00F0FF;
@@ -95,9 +96,33 @@
   --border-card-hover: var(--accent-border);
   --card-hover-glow: var(--accent-glow);
   --hover-subtle: rgba(255, 255, 255, 0.06);
-  --btn-icon-bg: rgba(255, 255, 255, 0.04);
-  --btn-icon-hover-bg: rgba(255, 255, 255, 0.08);
+  --btn-icon-bg: rgba(255, 255, 255, 0.045);
+  --btn-icon-hover-bg: rgba(255, 255, 255, 0.09);
   --btn-icon-hover-border: var(--accent-border);
+
+  /* Unified Dark-Glass & Adaptive Interactive Surface Tokens */
+  --surface-glass: rgba(20, 22, 26, 0.78);
+  --surface-glass-hover: rgba(29, 32, 38, 0.88);
+  --surface-glass-subtle: rgba(255, 255, 255, 0.04);
+  --surface-glass-elevated: rgba(25, 28, 34, 0.90);
+  --surface-glass-border: rgba(255, 255, 255, 0.075);
+  --surface-glass-border-hover: rgba(255, 255, 255, 0.14);
+  --surface-glass-shadow: 0 4px 14px rgba(0, 0, 0, 0.26);
+
+  --surface-active-glass: linear-gradient(135deg, rgba(215, 181, 109, 0.22) 0%, rgba(215, 181, 109, 0.08) 65%, rgba(19, 21, 25, 0.86) 100%);
+  --surface-active-glass-hover: linear-gradient(135deg, rgba(215, 181, 109, 0.28) 0%, rgba(215, 181, 109, 0.12) 65%, rgba(24, 27, 32, 0.90) 100%);
+  --surface-active-border: rgba(215, 181, 109, 0.34);
+  --surface-active-shadow: 0 4px 16px -4px rgba(215, 181, 109, 0.22);
+
+  --accent-pill-bg: linear-gradient(135deg, rgba(215, 181, 109, 0.98) 0%, rgba(215, 181, 109, 0.82) 100%);
+  --accent-pill-shadow: 0 3px 12px rgba(215, 181, 109, 0.26);
+
+  --slider-capsule-bg: linear-gradient(90deg, rgba(215, 181, 109, 0.18) 0%, rgba(22, 24, 28, 0.80) 32%, rgba(18, 20, 24, 0.88) 100%);
+  --slider-track-bg: rgba(255, 255, 255, 0.10);
+  --control-chip-bg: rgba(255, 255, 255, 0.055);
+  --control-chip-hover-bg: rgba(255, 255, 255, 0.105);
+  --surface-inset: rgba(0, 0, 0, 0.26);
+  --divider-subtle: rgba(255, 255, 255, 0.07);
 
   /* Calendar Widget Tokens */
   --cal-card-bg: linear-gradient(180deg, #17191B 0%, #121314 100%);
@@ -125,6 +150,7 @@
   --bg-input: rgba(255, 255, 255, 0.82);
 
   /* Shared Adaptive Wallpaper Tokens - Light Theme */
+  --accent-rgb: 99, 102, 241;
   --wallpaper-accent-primary: #6366F1;
   --wallpaper-accent-secondary: #38BDF8;
   --wallpaper-accent-tertiary: #FB923C;
@@ -226,5 +252,29 @@
   --cal-panel-border: rgba(0, 0, 0, 0.06);
   --cal-event-bg: rgba(255, 255, 255, 0.85);
   --cal-event-border: rgba(0, 0, 0, 0.05);
+
+  /* Unified Frosted-Glass & Adaptive Surface Tokens - Light Theme */
+  --surface-glass: rgba(255, 255, 255, 0.76);
+  --surface-glass-hover: rgba(255, 255, 255, 0.94);
+  --surface-glass-subtle: rgba(15, 23, 42, 0.04);
+  --surface-glass-elevated: rgba(255, 255, 255, 0.95);
+  --surface-glass-border: rgba(15, 23, 42, 0.08);
+  --surface-glass-border-hover: rgba(15, 23, 42, 0.14);
+  --surface-glass-shadow: 0 2px 10px rgba(15, 23, 42, 0.05);
+
+  --surface-active-glass: linear-gradient(135deg, rgba(99, 102, 241, 0.18) 0%, rgba(99, 102, 241, 0.06) 68%, rgba(255, 255, 255, 0.92) 100%);
+  --surface-active-glass-hover: linear-gradient(135deg, rgba(99, 102, 241, 0.24) 0%, rgba(99, 102, 241, 0.09) 68%, rgba(255, 255, 255, 0.97) 100%);
+  --surface-active-border: rgba(99, 102, 241, 0.36);
+  --surface-active-shadow: 0 4px 14px -4px rgba(99, 102, 241, 0.18);
+
+  --accent-pill-bg: linear-gradient(135deg, rgba(99, 102, 241, 0.96) 0%, rgba(99, 102, 241, 0.84) 100%);
+  --accent-pill-shadow: 0 3px 10px rgba(99, 102, 241, 0.22);
+
+  --slider-capsule-bg: linear-gradient(90deg, rgba(99, 102, 241, 0.14) 0%, rgba(255, 255, 255, 0.84) 32%, rgba(246, 248, 253, 0.92) 100%);
+  --slider-track-bg: rgba(15, 23, 42, 0.10);
+  --control-chip-bg: rgba(15, 23, 42, 0.055);
+  --control-chip-hover-bg: rgba(15, 23, 42, 0.095);
+  --surface-inset: rgba(15, 23, 42, 0.045);
+  --divider-subtle: rgba(15, 23, 42, 0.075);
 }
 

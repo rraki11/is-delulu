@@ -9,6 +9,7 @@ import {
   UserPreferences,
   AccentPalette,
   BatteryState,
+  QuickSettingsState,
   DEFAULT_ROUTINES
 } from '../shared'
 
@@ -27,6 +28,7 @@ interface IslandState {
   accentPalette: AccentPalette | null
   isHovered: boolean
   batteryState: BatteryState | null
+  quickSettingsState: QuickSettingsState | null
 
   setMode: (mode: IslandMode) => void
   setActiveTab: (tab: ExpandedTab) => void
@@ -42,6 +44,7 @@ interface IslandState {
   setAccentPalette: (palette: AccentPalette) => void
   setIsHovered: (hovered: boolean) => void
   setBatteryState: (state: BatteryState) => void
+  setQuickSettingsState: (state: QuickSettingsState | ((prev: QuickSettingsState | null) => QuickSettingsState)) => void
 }
 
 export const useIslandStore = create<IslandState>((set) => ({
@@ -59,6 +62,7 @@ export const useIslandStore = create<IslandState>((set) => ({
   accentPalette: null,
   isHovered: false,
   batteryState: null,
+  quickSettingsState: null,
 
   setMode: (mode) => set({ mode }),
   setActiveTab: (activeTab) => set({ activeTab }),
@@ -84,7 +88,11 @@ export const useIslandStore = create<IslandState>((set) => ({
   setTheme: (theme) => set({ theme }),
   setAccentPalette: (accentPalette) => set({ accentPalette }),
   setIsHovered: (isHovered) => set({ isHovered }),
-  setBatteryState: (batteryState) => set({ batteryState })
+  setBatteryState: (batteryState) => set({ batteryState }),
+  setQuickSettingsState: (action) =>
+    set((state) => ({
+      quickSettingsState: typeof action === 'function' ? action(state.quickSettingsState) : action
+    }))
 }))
 
 if (typeof window !== 'undefined') {

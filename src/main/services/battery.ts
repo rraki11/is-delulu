@@ -18,8 +18,10 @@ let lastKnownState: BatteryState = {
 }
 let isStarting = false
 let isStopped = false
+let consecutiveFailures = 0
+let restartTimer: NodeJS.Timeout | null = null
 
-function initFastBatteryState(): void {
+function seedPowerMonitorAcState(): void {
   try {
     const onBattery = powerMonitor.onBatteryPower
     if (typeof onBattery === 'boolean') {
@@ -27,43 +29,7 @@ function initFastBatteryState(): void {
       lastKnownState.isCharging = !onBattery
     }
   } catch {}
-
-  // Fast asynchronous initial battery percentage probe so early getBatteryState() callers
-  // get the accurate percentage immediately without waiting for the full Win32 daemon loop
-  try {
-    const proc = spawn(
-      'powershell.exe',
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        '$cim = Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue; if ($cim) { [math]::Round(($cim | Measure-Object -Property EstimatedChargeRemaining -Average).Average) }'
-      ],
-      { windowsHide: true }
-    )
-
-    let out = ''
-    proc.stdout?.on('data', (d) => {
-      out += d.toString()
-    })
-    proc.on('close', (code) => {
-      if (code === 0) {
-        const val = parseInt(out.trim(), 10)
-        if (!isNaN(val) && val >= 0 && val <= 100) {
-          if (lastKnownState.percent === null) {
-            lastKnownState.percent = val
-            console.log(`[is-delulu:battery] Fast initial battery reading: ${val}%`)
-            if (onChangeCallback) {
-              onChangeCallback({ ...lastKnownState })
-            }
-          }
-        }
-      }
-    })
-  } catch {}
 }
-
-initFastBatteryState()
 
 function resolveDaemonPath(): string | null {
   const possiblePaths = [
@@ -154,7 +120,9 @@ let powerChangeHandler: (() => void) | null = null
 export function startBatteryMonitor(onUpdate: (state: BatteryState) => void): void {
   stopBatteryMonitor()
   isStopped = false
+  consecutiveFailures = 0
   onChangeCallback = onUpdate
+  seedPowerMonitorAcState()
 
   // 1. Hook native OS power events (WM_POWERBROADCAST) for instant zero-latency detection
   try {
@@ -214,6 +182,7 @@ function startDaemon(): void {
         try {
           const payload = JSON.parse(trimmed)
           if (payload.type === 'battery') {
+            consecutiveFailures = 0
             const newState: BatteryState = {
               percent: typeof payload.percent === 'number' ? payload.percent : null,
               isCharging: typeof payload.isCharging === 'boolean' ? payload.isCharging : null,
@@ -237,13 +206,20 @@ function startDaemon(): void {
       }
     })
 
-    daemonProc.on('exit', (code) => {
+    daemonProc.on('exit', () => {
       daemonProc = null
-      if (!isStopped) {
-        setTimeout(() => {
-          startDaemon()
-        }, 2000)
+      isStarting = false
+      if (isStopped) return
+      consecutiveFailures++
+      if (consecutiveFailures > 5) {
+        console.warn('[BatteryService] Battery daemon failed repeatedly, pausing restarts.')
+        return
       }
+      const delay = Math.min(30000, 2000 * Math.pow(1.5, consecutiveFailures - 1))
+      restartTimer = setTimeout(() => {
+        restartTimer = null
+        if (!isStopped) startDaemon()
+      }, delay)
     })
 
     daemonProc.on('error', (err) => {
@@ -260,6 +236,11 @@ function startDaemon(): void {
 
 export function stopBatteryMonitor(): void {
   isStopped = true
+  isStarting = false
+  if (restartTimer) {
+    clearTimeout(restartTimer)
+    restartTimer = null
+  }
   if (powerChangeHandler) {
     try {
       powerMonitor.removeListener('on-ac', powerChangeHandler)
@@ -268,13 +249,19 @@ export function stopBatteryMonitor(): void {
     powerChangeHandler = null
   }
   if (daemonProc) {
-    try {
-      if (daemonProc.stdin && daemonProc.stdin.writable) {
-        daemonProc.stdin.write('exit\n')
-      }
-      daemonProc.kill()
-    } catch {}
+    const proc = daemonProc
     daemonProc = null
+    try {
+      if (proc.stdin && proc.stdin.writable) {
+        proc.stdin.write('exit\n')
+        proc.stdin.end()
+      }
+    } catch {}
+    setTimeout(() => {
+      try {
+        if (!proc.killed && proc.exitCode === null) proc.kill()
+      } catch {}
+    }, 150)
   }
   onChangeCallback = null
 }

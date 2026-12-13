@@ -161,10 +161,12 @@ function Emit-BatteryStatus([bool]$force = $false) {
     if ([Win32Power]::GetSystemPowerStatus([ref]$status)) {
         # ACLineStatus: 0 = Offline (battery), 1 = Online (AC), 255 = Unknown
         $ac = $status.ACLineStatus -eq 1
-        $pct = if ($status.BatteryLifePercent -le 100) { [int]$status.BatteryLifePercent } else { $null }
+        # BatteryFlag: 8 = Charging, 128 = No system battery
+        $isNoBattery = ($status.BatteryFlag -band 128) -ne 0
+        $pct = if (-not $isNoBattery -and $status.BatteryLifePercent -le 100) { [int]$status.BatteryLifePercent } else { $null }
 
-        # Fallback to WMI/CIM if GetSystemPowerStatus returned unknown (255)
-        if ($pct -eq $null) {
+        # Fallback to WMI/CIM only when a battery is present and GetSystemPowerStatus returned unknown (255)
+        if (-not $isNoBattery -and $pct -eq $null) {
             try {
                 $cim = Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue
                 if ($cim) {
@@ -176,7 +178,12 @@ function Emit-BatteryStatus([bool]$force = $false) {
             } catch {}
         }
 
-        $threshold = Get-EnergySaverThreshold
+        $nowTicks = [Environment]::TickCount
+        if ($force -or $script:lastThresholdCheckTicks -eq $null -or ([Math]::Abs($nowTicks - $script:lastThresholdCheckTicks) -ge 10000)) {
+            $script:cachedThreshold = Get-EnergySaverThreshold
+            $script:lastThresholdCheckTicks = $nowTicks
+        }
+        $threshold = $script:cachedThreshold
 
         # Authoritative Windows 11 & Windows 10 Energy Saver detection:
         # 1. WinRT PowerManager.EnergySaverStatus == On (2)
@@ -201,8 +208,6 @@ function Emit-BatteryStatus([bool]$force = $false) {
         # Energy Saver state. We detect actual Windows state transitions.
         $energySaver = $isWinRtOn -or $isStatusFlagOn -or $isRegOn -or $isNativeWatcher
 
-        # BatteryFlag: 8 = Charging, 128 = No system battery
-        $isNoBattery = ($status.BatteryFlag -band 128) -ne 0
         if ($isNoBattery) {
             $pct = $null
             $charging = $false
@@ -277,8 +282,8 @@ while ($true) {
     }
 
     Emit-BatteryStatus -force $false
-    # Wake up immediately when stdin query, WinRT event, or effective power mode change occurs, or poll every 500ms
-    [StdinListener]::WakeEvent.WaitOne(500) | Out-Null
+    # Wake up immediately when stdin query, WinRT event, or effective power mode change occurs, or poll every 8000ms fallback
+    [StdinListener]::WakeEvent.WaitOne(8000) | Out-Null
 }
 
 [PowerModeWatcher]::Stop()

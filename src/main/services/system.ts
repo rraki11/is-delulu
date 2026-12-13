@@ -1,6 +1,6 @@
 import os from 'os'
 import fs from 'fs'
-import { exec } from 'child_process'
+import { execFile, ChildProcess, ExecFileOptions } from 'child_process'
 import { SystemStats, TopAppItem } from '../../shared/types'
 
 let previousCpuTimes = getCpuTimes()
@@ -26,31 +26,57 @@ let cachedGpuStats: {
 let isNvidiaSmiChecked = false
 let isNvidiaSmiAvailable = false
 let isGpuStaticQueried = false
+let fallbackGpuAttempts = 0
+let sampleInterval: NodeJS.Timeout | null = null
+let diskSampleCounter = 0
+let isSamplingDisk = false
+let isSamplingApps = false
+let isSamplingNet = false
+let isSamplingGpu = false
+const activeSysChildren = new Set<ChildProcess>()
 
-function getCpuTimes(): { idle: number; total: number } {
-  const cpus = os.cpus()
+function runTrackedExecFile(
+  file: string,
+  args: string[],
+  options: ExecFileOptions,
+  callback: (err: Error | null, stdout: string) => void
+): void {
+  const child = execFile(file, args, options, (err, stdout) => {
+    activeSysChildren.delete(child)
+    callback(err, typeof stdout === 'string' ? stdout : String(stdout || ''))
+  })
+  activeSysChildren.add(child)
+}
+
+const cachedTotalMemBytes = os.totalmem()
+const cachedMemoryTotalGb = Math.round((cachedTotalMemBytes / (1024 * 1024 * 1024)) * 10) / 10
+const cachedArch = os.arch()
+const cachedHostname = os.hostname()
+const cachedPlatformName = (() => {
+  const p = os.platform() as string
+  if (p === 'win32') {
+    const buildNumber = parseInt(os.release().split('.')[2] || '0', 10)
+    return buildNumber >= 22000 ? 'Windows 11' : 'Windows 10'
+  }
+  return p
+})()
+let cachedCpuModel = ''
+let cachedCpuFreqGhz = 3.6
+
+function getCpuTimesFromCpus(cpus: os.CpuInfo[]): { idle: number; total: number } {
   let idle = 0
   let total = 0
-
   for (const cpu of cpus) {
-    for (const type in cpu.times) {
-      total += cpu.times[type as keyof typeof cpu.times]
+    for (const type of Object.keys(cpu.times) as (keyof os.CpuInfo['times'])[]) {
+      total += cpu.times[type]
     }
     idle += cpu.times.idle
   }
-
   return { idle, total }
 }
 
-function calculateCpuPercent(): number {
-  const currentTimes = getCpuTimes()
-  const idleDelta = currentTimes.idle - previousCpuTimes.idle
-  const totalDelta = currentTimes.total - previousCpuTimes.total
-  previousCpuTimes = currentTimes
-
-  if (totalDelta <= 0) return 0
-  const percentage = 100 - (idleDelta / totalDelta) * 100
-  return Math.max(0, Math.min(100, Math.round(percentage)))
+function getCpuTimes(): { idle: number; total: number } {
+  return getCpuTimesFromCpus(os.cpus())
 }
 
 function formatUptime(seconds: number): string {
@@ -67,11 +93,14 @@ function formatUptime(seconds: number): string {
   return `${minutes}m`
 }
 
-// Update disk C: metrics
-function updateDiskMetrics(): void {
+// Update disk C: metrics asynchronously (non-blocking)
+async function updateDiskMetrics(): Promise<void> {
+  if (isSamplingDisk) return
+  isSamplingDisk = true
   try {
-    if (typeof (fs as any).statfsSync === 'function') {
-      const stats = (fs as any).statfsSync('C:\\')
+    const statfs = (fs.promises as unknown as { statfs?: (path: string) => Promise<{ blocks: number; bsize: number; bfree: number }> }).statfs
+    if (typeof statfs === 'function') {
+      const stats = await statfs('C:\\')
       const totalBytes = Number(stats.blocks) * Number(stats.bsize)
       const freeBytes = Number(stats.bfree) * Number(stats.bsize)
       const usedBytes = totalBytes - freeBytes
@@ -83,85 +112,93 @@ function updateDiskMetrics(): void {
     }
   } catch {
     // Keep cached
+  } finally {
+    isSamplingDisk = false
   }
 }
 
 // Update active processes snapshot
 function updateTopApps(): void {
-  if (process.platform === 'win32') {
-    exec('tasklist /FO CSV /NH', (err, stdout) => {
-      if (!err && stdout) {
-        const lines = stdout.split('\r\n').filter(Boolean)
-        cachedProcessCount = lines.length
+  if (process.platform !== 'win32' || isSamplingApps) return
+  isSamplingApps = true
+  runTrackedExecFile('tasklist.exe', ['/FO', 'CSV', '/NH'], { windowsHide: true, timeout: 4000 }, (err, stdout) => {
+    isSamplingApps = false
+    if (!err && stdout) {
+      const lines = stdout.split('\r\n').filter(Boolean)
+      cachedProcessCount = lines.length
 
-        // Aggregate top apps by memory
-        const appMap: Record<string, number> = {}
-        for (const line of lines) {
-          const parts = line.split('","').map((s) => s.replace(/"/g, ''))
-          if (parts.length >= 5) {
-            const name = parts[0]
-            const memStr = parts[4].replace(/[^0-9]/g, '')
-            const memKb = parseInt(memStr, 10) || 0
-            const cleanName = name.replace(/\.exe$/i, '')
-            appMap[cleanName] = (appMap[cleanName] || 0) + memKb
-          }
+      // Aggregate top apps by memory
+      const appMap: Record<string, number> = {}
+      for (const line of lines) {
+        const parts = line.split('","').map((s) => s.replace(/"/g, ''))
+        if (parts.length >= 5) {
+          const name = parts[0]
+          const memStr = parts[4].replace(/[^0-9]/g, '')
+          const memKb = parseInt(memStr, 10) || 0
+          const cleanName = name.replace(/\.exe$/i, '')
+          appMap[cleanName] = (appMap[cleanName] || 0) + memKb
         }
-
-        const sorted = Object.entries(appMap)
-          .sort((a, b) => b[1] - a[1])
-          .slice(0, 5)
-
-        const totalSysMemKb = os.totalmem() / 1024 || 1
-        cachedTopApps = sorted.map(([name, memKb], idx) => {
-          const ramPercent = Math.min(100, Math.round((memKb / totalSysMemKb) * 100))
-          const colors = ['#4285F4', '#007ACC', '#1DB954', '#5865F2', '#E4C77C']
-          const memMb = Math.round(memKb / 1024)
-          const memFormatted = memMb >= 1024
-            ? `${(memMb / 1024).toFixed(1)} GB`
-            : `${memMb} MB`
-          return {
-            name,
-            ramPercent: Math.max(1, ramPercent),
-            cpuPercent: Math.max(1, Math.round((6 - idx) * 3)),
-            color: colors[idx % colors.length],
-            memFormatted
-          }
-        })
       }
-    })
-  }
+
+      const sorted = Object.entries(appMap)
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 5)
+
+      const totalSysMemKb = os.totalmem() / 1024 || 1
+      const colors = ['#4285F4', '#007ACC', '#1DB954', '#5865F2', '#E4C77C']
+      cachedTopApps = sorted.map(([name, memKb], idx) => {
+        const ramPercent = Math.min(100, Math.round((memKb / totalSysMemKb) * 100))
+        const memMb = Math.round(memKb / 1024)
+        const memFormatted = memMb >= 1024
+          ? `${(memMb / 1024).toFixed(1)} GB`
+          : `${memMb} MB`
+        return {
+          name,
+          ramPercent: Math.max(1, ramPercent),
+          cpuPercent: Math.max(1, Math.round((6 - idx) * 3)),
+          color: colors[idx % colors.length],
+          memFormatted
+        }
+      })
+    }
+  })
 }
 
 // Update actual network bytes throughput
 function updateNetworkMetrics(): void {
-  if (process.platform === 'win32') {
-    exec('netstat -e', (err, stdout) => {
-      if (!err && stdout) {
-        const match = stdout.match(/Bytes\s+(\d+)\s+(\d+)/)
-        if (match) {
-          const rx = parseInt(match[1], 10)
-          const tx = parseInt(match[2], 10)
-          const now = Date.now()
-          const elapsedSec = (now - prevNetBytes.time) / 1000
-          if (prevNetBytes.rx > 0 && elapsedSec > 0) {
-            cachedNetDownloadKbps = Math.max(0, Math.round((rx - prevNetBytes.rx) / 1024 / elapsedSec))
-            cachedNetUploadKbps = Math.max(0, Math.round((tx - prevNetBytes.tx) / 1024 / elapsedSec))
-          }
-          prevNetBytes = { rx, tx, time: now }
+  if (process.platform !== 'win32' || isSamplingNet) return
+  isSamplingNet = true
+  runTrackedExecFile('netstat.exe', ['-e'], { windowsHide: true, timeout: 4000 }, (err, stdout) => {
+    isSamplingNet = false
+    if (!err && stdout) {
+      const match = stdout.match(/Bytes\s+(\d+)\s+(\d+)/)
+      if (match) {
+        const rx = parseInt(match[1], 10)
+        const tx = parseInt(match[2], 10)
+        const now = Date.now()
+        const elapsedSec = (now - prevNetBytes.time) / 1000
+        if (prevNetBytes.rx > 0 && elapsedSec > 0) {
+          cachedNetDownloadKbps = Math.max(0, Math.round((rx - prevNetBytes.rx) / 1024 / elapsedSec))
+          cachedNetUploadKbps = Math.max(0, Math.round((tx - prevNetBytes.tx) / 1024 / elapsedSec))
         }
+        prevNetBytes = { rx, tx, time: now }
       }
-    })
-  }
+    }
+  })
 }
 
 // Update real Windows GPU telemetry (supports NVIDIA GPUs via nvidia-smi with WMI fallback)
 function updateGpuMetrics(): void {
-  if (process.platform !== 'win32') return
+  if (process.platform !== 'win32' || isSamplingGpu) return
 
   if (!isNvidiaSmiChecked || isNvidiaSmiAvailable) {
-    exec(
-      'nvidia-smi --query-gpu=name,utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits',
+    isSamplingGpu = true
+    runTrackedExecFile(
+      'nvidia-smi',
+      ['--query-gpu=name,utilization.gpu,memory.used,memory.total', '--format=csv,noheader,nounits'],
+      { windowsHide: true, timeout: 4000 },
       (err, stdout) => {
+        isSamplingGpu = false
         isNvidiaSmiChecked = true
         if (!err && stdout) {
           const parts = stdout.trim().split(',').map((s) => s.trim())
@@ -192,10 +229,20 @@ function updateGpuMetrics(): void {
 }
 
 function fallbackGpuQuery(): void {
-  if (!isGpuStaticQueried) {
-    exec(
-      'powershell -NoProfile -Command "Get-CimInstance Win32_VideoController | Select-Object -Property Name, AdapterRAM | ConvertTo-Json"',
+  if (!isGpuStaticQueried && fallbackGpuAttempts < 2 && !isSamplingGpu) {
+    fallbackGpuAttempts++
+    isSamplingGpu = true
+    runTrackedExecFile(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        'Get-CimInstance Win32_VideoController | Select-Object -Property Name, AdapterRAM | ConvertTo-Json'
+      ],
+      { windowsHide: true, timeout: 6000 },
       (err, stdout) => {
+        isSamplingGpu = false
         if (!err && stdout) {
           try {
             const data = JSON.parse(stdout)
@@ -219,53 +266,74 @@ function fallbackGpuQuery(): void {
   }
 }
 
-// Update system metrics on background interval
-setInterval(() => {
-  updateDiskMetrics()
+function sampleSystemMetrics(): void {
+  if (diskSampleCounter % 6 === 0) {
+    void updateDiskMetrics()
+  }
+  diskSampleCounter++
   updateTopApps()
   updateNetworkMetrics()
   updateGpuMetrics()
-}, 5000)
+}
 
-// Initial immediate sampling
-updateDiskMetrics()
-updateTopApps()
-updateNetworkMetrics()
-updateGpuMetrics()
+export function startSystemMonitor(intervalMs = 5000): void {
+  if (sampleInterval) return
+  diskSampleCounter = 0
+  sampleSystemMetrics()
+  sampleInterval = setInterval(sampleSystemMetrics, Math.max(2000, intervalMs))
+}
+
+export function stopSystemMonitor(): void {
+  if (sampleInterval) {
+    clearInterval(sampleInterval)
+    sampleInterval = null
+  }
+  for (const child of activeSysChildren) {
+    try {
+      child.kill()
+    } catch {}
+  }
+  activeSysChildren.clear()
+  isSamplingApps = false
+  isSamplingNet = false
+  isSamplingGpu = false
+}
 
 export function getSystemStats(): SystemStats {
-  const totalMem = os.totalmem()
   const freeMem = os.freemem()
-  const usedMem = totalMem - freeMem
-  const memoryPercent = Math.round((usedMem / totalMem) * 100)
+  const usedMem = cachedTotalMemBytes - freeMem
+  const memoryPercent = Math.round((usedMem / cachedTotalMemBytes) * 100)
 
   const cpus = os.cpus()
-  const cpuModel = cpus.length > 0 ? cpus[0].model.trim() : 'Generic CPU'
-  const cpuSpeedMhz = cpus.length > 0 ? cpus[0].speed : 3600
-  const cpuFreqGhz = Math.round((cpuSpeedMhz / 1000) * 10) / 10
-  const cpuUsage = calculateCpuPercent()
-
-  // Format platform
-  let platformName = os.platform() as string
-  if (platformName === 'win32') {
-    const release = os.release()
-    const buildNumber = parseInt(release.split('.')[2] || '0', 10)
-    platformName = buildNumber >= 22000 ? 'Windows 11' : 'Windows 10'
+  if (!cachedCpuModel && cpus.length > 0) {
+    cachedCpuModel = cpus[0].model.trim()
   }
+  if (cpus.length > 0 && cpus[0].speed > 0) {
+    cachedCpuFreqGhz = Math.round((cpus[0].speed / 1000) * 10) / 10
+  }
+
+  const current = getCpuTimesFromCpus(cpus)
+  const idleDiff = current.idle - previousCpuTimes.idle
+  const totalDiff = current.total - previousCpuTimes.total
+  previousCpuTimes = current
+  const cpuUsage =
+    totalDiff === 0
+      ? 0
+      : Math.max(0, Math.min(100, Math.round((1 - idleDiff / totalDiff) * 100)))
 
   return {
     cpuUsage,
     memoryUsedGb: Math.round((usedMem / (1024 * 1024 * 1024)) * 10) / 10,
-    memoryTotalGb: Math.round((totalMem / (1024 * 1024 * 1024)) * 10) / 10,
+    memoryTotalGb: cachedMemoryTotalGb,
     memoryPercent,
-    platform: platformName,
-    arch: os.arch(),
-    hostname: os.hostname(),
+    platform: cachedPlatformName,
+    arch: cachedArch,
+    hostname: cachedHostname,
     uptimeFormatted: formatUptime(os.uptime()),
-    cpuModel,
+    cpuModel: cachedCpuModel || 'Generic CPU',
     batteryPercent: null,
     isCharging: null,
-    cpuFreqGhz,
+    cpuFreqGhz: cachedCpuFreqGhz,
     processCount: cachedProcessCount,
     diskUsedGb: cachedDiskStats.usedGb,
     diskTotalGb: cachedDiskStats.totalGb,

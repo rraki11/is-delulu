@@ -1,4 +1,4 @@
-import React from 'react'
+import React, { useRef, useEffect } from 'react'
 import {
   User,
   Clock,
@@ -12,25 +12,43 @@ import {
   Check,
   Image as ImageIcon,
   Pipette,
-  RotateCcw
+  RotateCcw,
+  ShieldCheck
 } from 'lucide-react'
 import { useIslandStore } from '../../store/useIslandStore'
-import { AppearanceMode, ClockFormat, AccentThemeMode } from '../../shared'
+import { AppearanceMode, ClockFormat, AccentThemeMode, IntegrationsPreferences } from '../../shared'
 
 export const SettingsWidget: React.FC = () => {
-  const { preferences, setPreferences, setStatusMessage, accentPalette } = useIslandStore()
+  const preferences = useIslandStore((s) => s.preferences)
+  const setPreferences = useIslandStore((s) => s.setPreferences)
+  const setStatusMessage = useIslandStore((s) => s.setStatusMessage)
+  const accentPalette = useIslandStore((s) => s.accentPalette)
 
-  const handleUpdateName = async (name: string): Promise<void> => {
-    setPreferences({ userName: name })
-    if (window.isDelulu) {
-      await window.isDelulu.updatePreferences({ userName: name })
+  const nameSaveTimerRef = useRef<NodeJS.Timeout | null>(null)
+  const colorSaveTimerRef = useRef<NodeJS.Timeout | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (nameSaveTimerRef.current) clearTimeout(nameSaveTimerRef.current)
+      if (colorSaveTimerRef.current) clearTimeout(colorSaveTimerRef.current)
     }
+  }, [])
+
+  const handleUpdateName = (name: string): void => {
+    setPreferences({ userName: name })
+    if (nameSaveTimerRef.current) clearTimeout(nameSaveTimerRef.current)
+    nameSaveTimerRef.current = setTimeout(() => {
+      nameSaveTimerRef.current = null
+      if (window.isDelulu) {
+        window.isDelulu.updatePreferences({ userName: name }).catch(() => {})
+      }
+    }, 300)
   }
 
   const handleSetClockFormat = async (format: ClockFormat): Promise<void> => {
     setPreferences({ clockFormat: format })
     if (window.isDelulu) {
-      await window.isDelulu.updatePreferences({ clockFormat: format })
+      await window.isDelulu.updatePreferences({ clockFormat: format }).catch(() => {})
       setStatusMessage(`Clock set to ${format === '12h' ? '12-Hour' : '24-Hour'} format`)
     }
   }
@@ -38,7 +56,7 @@ export const SettingsWidget: React.FC = () => {
   const handleSetAppearance = async (mode: AppearanceMode): Promise<void> => {
     setPreferences({ appearance: mode })
     if (window.isDelulu) {
-      await window.isDelulu.updatePreferences({ appearance: mode })
+      await window.isDelulu.updatePreferences({ appearance: mode }).catch(() => {})
       setStatusMessage(`Theme set to ${mode === 'system' ? 'System Default' : mode === 'light' ? 'Light Mode' : 'Dark Mode'}`)
     }
   }
@@ -47,7 +65,7 @@ export const SettingsWidget: React.FC = () => {
     const next = !preferences?.isPinned
     setPreferences({ isPinned: next })
     if (window.isDelulu) {
-      await window.isDelulu.updatePreferences({ isPinned: next })
+      await window.isDelulu.updatePreferences({ isPinned: next }).catch(() => {})
       setStatusMessage(next ? 'Island pinned open' : 'Island unpinned (auto-hide enabled)')
     }
   }
@@ -55,7 +73,7 @@ export const SettingsWidget: React.FC = () => {
   const handleSetAccentMode = async (mode: AccentThemeMode): Promise<void> => {
     setPreferences({ accentMode: mode })
     if (window.isDelulu) {
-      await window.isDelulu.updatePreferences({ accentMode: mode })
+      await window.isDelulu.updatePreferences({ accentMode: mode }).catch(() => {})
       setStatusMessage(
         `Accent theme set to ${
           mode === 'wallpaper' ? 'Windows Wallpaper (Auto)' : mode === 'manual' ? 'Manual Color' : 'Default Palette'
@@ -64,10 +82,44 @@ export const SettingsWidget: React.FC = () => {
     }
   }
 
-  const handleUpdateManualColor = async (color: string): Promise<void> => {
+  const handleUpdateManualColor = (color: string): void => {
     setPreferences({ accentMode: 'manual', manualAccentColor: color })
+    if (colorSaveTimerRef.current) clearTimeout(colorSaveTimerRef.current)
+    colorSaveTimerRef.current = setTimeout(() => {
+      colorSaveTimerRef.current = null
+      if (window.isDelulu) {
+        window.isDelulu.updatePreferences({ accentMode: 'manual', manualAccentColor: color }).catch(() => {})
+      }
+    }, 250)
+  }
+
+  const handleToggleIntegration = async (key: keyof IntegrationsPreferences): Promise<void> => {
+    if (!preferences) return
+    const currentIntegrations = preferences.integrations || {
+      wifi: true,
+      bluetooth: true,
+      audio: true,
+      media: true,
+      energySaver: true,
+      systemStats: true,
+      clipboard: false,
+      wallpaper: true
+    }
+    const nextVal = !currentIntegrations[key]
+    const updated = {
+      ...currentIntegrations,
+      [key]: nextVal
+    }
+    setPreferences({ integrations: updated })
     if (window.isDelulu) {
-      await window.isDelulu.updatePreferences({ accentMode: 'manual', manualAccentColor: color })
+      await window.isDelulu.updatePreferences({ integrations: updated })
+      setStatusMessage(`${key.charAt(0).toUpperCase() + key.slice(1)} integration ${nextVal ? 'enabled' : 'disabled'}`)
+    }
+  }
+
+  const handleOpenSetup = async (): Promise<void> => {
+    if (window.isDelulu?.openSetupWindow) {
+      await window.isDelulu.openSetupWindow()
     }
   }
 
@@ -193,17 +245,17 @@ export const SettingsWidget: React.FC = () => {
             style={{
               padding: '8px 12px',
               borderRadius: 'var(--radius-button)',
-              backgroundColor:
+              background:
                 preferences?.clockFormat === '12h'
-                  ? 'var(--accent-subtle)'
-                  : 'rgba(125, 125, 125, 0.06)',
+                  ? 'var(--surface-active-glass)'
+                  : 'var(--control-chip-bg)',
               border:
                 preferences?.clockFormat === '12h'
-                  ? '1px solid var(--border-active)'
-                  : '1px solid var(--border-subtle)',
+                  ? '1px solid var(--surface-active-border)'
+                  : '1px solid var(--surface-glass-border)',
               color:
                 preferences?.clockFormat === '12h'
-                  ? 'var(--accent)'
+                  ? 'var(--text-accent, var(--accent))'
                   : 'var(--text-secondary)',
               fontSize: '12px',
               fontWeight: preferences?.clockFormat === '12h' ? 600 : 500,
@@ -224,17 +276,17 @@ export const SettingsWidget: React.FC = () => {
             style={{
               padding: '8px 12px',
               borderRadius: 'var(--radius-button)',
-              backgroundColor:
+              background:
                 preferences?.clockFormat === '24h'
-                  ? 'var(--accent-subtle)'
-                  : 'rgba(125, 125, 125, 0.06)',
+                  ? 'var(--surface-active-glass)'
+                  : 'var(--control-chip-bg)',
               border:
                 preferences?.clockFormat === '24h'
-                  ? '1px solid var(--border-active)'
-                  : '1px solid var(--border-subtle)',
+                  ? '1px solid var(--surface-active-border)'
+                  : '1px solid var(--surface-glass-border)',
               color:
                 preferences?.clockFormat === '24h'
-                  ? 'var(--accent)'
+                  ? 'var(--text-accent, var(--accent))'
                   : 'var(--text-secondary)',
               fontSize: '12px',
               fontWeight: preferences?.clockFormat === '24h' ? 600 : 500,
@@ -295,17 +347,17 @@ export const SettingsWidget: React.FC = () => {
             style={{
               padding: '9px 8px',
               borderRadius: 'var(--radius-button)',
-              backgroundColor:
+              background:
                 preferences?.appearance === 'system'
-                  ? 'var(--accent-subtle)'
-                  : 'rgba(125, 125, 125, 0.06)',
+                  ? 'var(--surface-active-glass)'
+                  : 'var(--control-chip-bg)',
               border:
                 preferences?.appearance === 'system'
-                  ? '1px solid var(--border-active)'
-                  : '1px solid var(--border-subtle)',
+                  ? '1px solid var(--surface-active-border)'
+                  : '1px solid var(--surface-glass-border)',
               color:
                 preferences?.appearance === 'system'
-                  ? 'var(--accent)'
+                  ? 'var(--text-accent, var(--accent))'
                   : 'var(--text-secondary)',
               fontSize: '11px',
               fontWeight: preferences?.appearance === 'system' ? 600 : 500,
@@ -327,17 +379,17 @@ export const SettingsWidget: React.FC = () => {
             style={{
               padding: '9px 8px',
               borderRadius: 'var(--radius-button)',
-              backgroundColor:
+              background:
                 preferences?.appearance === 'light'
-                  ? 'var(--accent-subtle)'
-                  : 'rgba(125, 125, 125, 0.06)',
+                  ? 'var(--surface-active-glass)'
+                  : 'var(--control-chip-bg)',
               border:
                 preferences?.appearance === 'light'
-                  ? '1px solid var(--border-active)'
-                  : '1px solid var(--border-subtle)',
+                  ? '1px solid var(--surface-active-border)'
+                  : '1px solid var(--surface-glass-border)',
               color:
                 preferences?.appearance === 'light'
-                  ? 'var(--accent)'
+                  ? 'var(--text-accent, var(--accent))'
                   : 'var(--text-secondary)',
               fontSize: '11px',
               fontWeight: preferences?.appearance === 'light' ? 600 : 500,
@@ -359,17 +411,17 @@ export const SettingsWidget: React.FC = () => {
             style={{
               padding: '9px 8px',
               borderRadius: 'var(--radius-button)',
-              backgroundColor:
+              background:
                 preferences?.appearance === 'dark'
-                  ? 'var(--accent-subtle)'
-                  : 'rgba(125, 125, 125, 0.06)',
+                  ? 'var(--surface-active-glass)'
+                  : 'var(--control-chip-bg)',
               border:
                 preferences?.appearance === 'dark'
-                  ? '1px solid var(--border-active)'
-                  : '1px solid var(--border-subtle)',
+                  ? '1px solid var(--surface-active-border)'
+                  : '1px solid var(--surface-glass-border)',
               color:
                 preferences?.appearance === 'dark'
-                  ? 'var(--accent)'
+                  ? 'var(--text-accent, var(--accent))'
                   : 'var(--text-secondary)',
               fontSize: '11px',
               fontWeight: preferences?.appearance === 'dark' ? 600 : 500,
@@ -449,17 +501,17 @@ export const SettingsWidget: React.FC = () => {
             style={{
               padding: '9px 8px',
               borderRadius: 'var(--radius-button)',
-              backgroundColor:
+              background:
                 (preferences?.accentMode || 'wallpaper') === 'wallpaper'
-                  ? 'var(--accent-subtle)'
-                  : 'rgba(125, 125, 125, 0.06)',
+                  ? 'var(--surface-active-glass)'
+                  : 'var(--control-chip-bg)',
               border:
                 (preferences?.accentMode || 'wallpaper') === 'wallpaper'
-                  ? '1px solid var(--border-active)'
-                  : '1px solid var(--border-subtle)',
+                  ? '1px solid var(--surface-active-border)'
+                  : '1px solid var(--surface-glass-border)',
               color:
                 (preferences?.accentMode || 'wallpaper') === 'wallpaper'
-                  ? 'var(--accent)'
+                  ? 'var(--text-accent, var(--accent))'
                   : 'var(--text-secondary)',
               fontSize: '11px',
               fontWeight: (preferences?.accentMode || 'wallpaper') === 'wallpaper' ? 600 : 500,
@@ -481,17 +533,17 @@ export const SettingsWidget: React.FC = () => {
             style={{
               padding: '9px 8px',
               borderRadius: 'var(--radius-button)',
-              backgroundColor:
+              background:
                 preferences?.accentMode === 'manual'
-                  ? 'var(--accent-subtle)'
-                  : 'rgba(125, 125, 125, 0.06)',
+                  ? 'var(--surface-active-glass)'
+                  : 'var(--control-chip-bg)',
               border:
                 preferences?.accentMode === 'manual'
-                  ? '1px solid var(--border-active)'
-                  : '1px solid var(--border-subtle)',
+                  ? '1px solid var(--surface-active-border)'
+                  : '1px solid var(--surface-glass-border)',
               color:
                 preferences?.accentMode === 'manual'
-                  ? 'var(--accent)'
+                  ? 'var(--text-accent, var(--accent))'
                   : 'var(--text-secondary)',
               fontSize: '11px',
               fontWeight: preferences?.accentMode === 'manual' ? 600 : 500,
@@ -513,17 +565,17 @@ export const SettingsWidget: React.FC = () => {
             style={{
               padding: '9px 8px',
               borderRadius: 'var(--radius-button)',
-              backgroundColor:
+              background:
                 preferences?.accentMode === 'default'
-                  ? 'var(--accent-subtle)'
-                  : 'rgba(125, 125, 125, 0.06)',
+                  ? 'var(--surface-active-glass)'
+                  : 'var(--control-chip-bg)',
               border:
                 preferences?.accentMode === 'default'
-                  ? '1px solid var(--border-active)'
-                  : '1px solid var(--border-subtle)',
+                  ? '1px solid var(--surface-active-border)'
+                  : '1px solid var(--surface-glass-border)',
               color:
                 preferences?.accentMode === 'default'
-                  ? 'var(--accent)'
+                  ? 'var(--text-accent, var(--accent))'
                   : 'var(--text-secondary)',
               fontSize: '11px',
               fontWeight: preferences?.accentMode === 'default' ? 600 : 500,
@@ -689,11 +741,15 @@ export const SettingsWidget: React.FC = () => {
           style={{
             padding: '5px 12px',
             borderRadius: '9999px',
-            backgroundColor: preferences?.isPinned
-              ? 'var(--accent)'
-              : 'rgba(125, 125, 125, 0.15)',
-            color: preferences?.isPinned ? '#0A0D0E' : 'var(--text-secondary)',
-            border: 'none',
+            background: preferences?.isPinned
+              ? 'var(--surface-active-glass)'
+              : 'var(--control-chip-bg)',
+            color: preferences?.isPinned
+              ? 'var(--text-accent, var(--accent))'
+              : 'var(--text-secondary)',
+            border: preferences?.isPinned
+              ? '1px solid var(--surface-active-border)'
+              : '1px solid var(--surface-glass-border)',
             fontSize: '11px',
             fontWeight: 700,
             cursor: 'pointer',
@@ -702,6 +758,102 @@ export const SettingsWidget: React.FC = () => {
         >
           {preferences?.isPinned ? 'Pinned' : 'Auto-Hide'}
         </button>
+      </div>
+
+      {/* 6. Integrations & Permissions */}
+      <div
+        className="glass-surface"
+        style={{
+          padding: '12px 14px',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '10px'
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <ShieldCheck size={14} color="var(--accent)" />
+            <span
+              className="font-display"
+              style={{
+                fontFamily: 'var(--font-display)',
+                fontSize: '12px',
+                fontWeight: 600,
+                color: 'var(--text-primary)',
+                letterSpacing: '0'
+              }}
+            >
+              Integrations & Permissions
+            </span>
+          </div>
+
+          <button
+            onClick={handleOpenSetup}
+            style={{
+              padding: '4px 10px',
+              borderRadius: 'var(--radius-button)',
+              background: 'var(--surface-active-glass)',
+              border: '1px solid var(--surface-active-border)',
+              color: 'var(--text-accent, var(--accent))',
+              fontSize: '11px',
+              fontWeight: 600,
+              cursor: 'pointer',
+              transition: 'all var(--transition-fast)'
+            }}
+          >
+            Manage Integrations
+          </button>
+        </div>
+
+        <p style={{ fontSize: '11px', color: 'var(--text-secondary)', margin: 0 }}>
+          Control background services for Wi-Fi, Bluetooth, Audio, Media, Energy Saver, and Clipboard.
+        </p>
+
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(4, 1fr)',
+            gap: '6px',
+            marginTop: '2px'
+          }}
+        >
+          {[
+            { key: 'wifi' as const, label: 'Wi-Fi' },
+            { key: 'bluetooth' as const, label: 'Bluetooth' },
+            { key: 'audio' as const, label: 'Audio' },
+            { key: 'media' as const, label: 'Media' },
+            { key: 'energySaver' as const, label: 'Energy Saver' },
+            { key: 'systemStats' as const, label: 'Telemetry' },
+            { key: 'clipboard' as const, label: 'Clipboard' }
+          ].map((item) => {
+            const isEnabled = preferences?.integrations ? preferences.integrations[item.key] : item.key !== 'clipboard'
+            return (
+              <button
+                key={item.key}
+                onClick={() => handleToggleIntegration(item.key)}
+                style={{
+                  padding: '6px 4px',
+                  borderRadius: 'var(--radius-button)',
+                  background: isEnabled ? 'var(--surface-active-glass)' : 'var(--control-chip-bg)',
+                  border: isEnabled
+                    ? '1px solid var(--surface-active-border)'
+                    : '1px solid var(--surface-glass-border)',
+                  color: isEnabled ? 'var(--text-accent, var(--accent))' : 'var(--text-muted)',
+                  fontSize: '10px',
+                  fontWeight: isEnabled ? 600 : 400,
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '4px'
+                }}
+              >
+                {isEnabled && <Check size={10} />}
+                <span>{item.label}</span>
+              </button>
+            )
+          })}
+        </div>
       </div>
 
       {/* 5. Shortcuts Reference */}

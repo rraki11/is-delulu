@@ -9,7 +9,8 @@ interface CommandSearchProps {
 }
 
 export const CommandSearch: React.FC<CommandSearchProps> = ({ onExecuteAction }) => {
-  const { searchQuery, setSearchQuery } = useIslandStore()
+  const searchQuery = useIslandStore((s) => s.searchQuery)
+  const setSearchQuery = useIslandStore((s) => s.setSearchQuery)
   const [selectedIndex, setSelectedIndex] = useState<number>(0)
   const [isInputFocused, setIsInputFocused] = useState<boolean>(false)
   const inputRef = useRef<HTMLInputElement>(null)

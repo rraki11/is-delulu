@@ -3,28 +3,40 @@ import { AnimatePresence, motion } from 'motion/react'
 import { MorphingIsland } from './components/island/MorphingIsland'
 import { EnergySaverPill } from './components/island/EnergySaverPill'
 import { LowBatteryPill } from './components/island/LowBatteryPill'
+import { SetupWizard } from './components/setup/SetupWizard'
 import { useIslandStore } from './store/useIslandStore'
 import { useIslandStateMachine } from './hooks/useIslandStateMachine'
 import { IslandMode, AccentPalette } from '../../shared/types'
 import { perfTracker } from '../../shared/perf'
 
 export const App: React.FC = () => {
-  const {
-    mode,
-    setMode,
-    preferences,
-    setPreferences,
-    setTheme,
-    setAccentPalette,
-    setSystemStats,
-    setClipboardItems,
-    setMediaState,
-    setRoutines,
-    statusMessage,
-    setStatusMessage,
-    setBatteryState,
-    activeTab
-  } = useIslandStore()
+  const isSetupWindow = typeof window !== 'undefined' && window.location.hash.startsWith('#/setup')
+
+  if (isSetupWindow) {
+    return <SetupWizard isManageMode={window.location.hash.includes('manage')} />
+  }
+
+  return <IslandApp />
+}
+
+const IslandApp: React.FC = () => {
+  const mode = useIslandStore((s) => s.mode)
+  const setMode = useIslandStore((s) => s.setMode)
+  const preferences = useIslandStore((s) => s.preferences)
+  const setPreferences = useIslandStore((s) => s.setPreferences)
+  const setTheme = useIslandStore((s) => s.setTheme)
+  const setAccentPalette = useIslandStore((s) => s.setAccentPalette)
+  const setSystemStats = useIslandStore((s) => s.setSystemStats)
+  const setClipboardItems = useIslandStore((s) => s.setClipboardItems)
+  const setMediaState = useIslandStore((s) => s.setMediaState)
+  const statusMessage = useIslandStore((s) => s.statusMessage)
+  const setStatusMessage = useIslandStore((s) => s.setStatusMessage)
+  const setBatteryState = useIslandStore((s) => s.setBatteryState)
+  const setQuickSettingsState = useIslandStore((s) => s.setQuickSettingsState)
+  const activeTab = useIslandStore((s) => s.activeTab)
+
+  const preferencesRef = useRef(preferences)
+  preferencesRef.current = preferences
 
   const isIgnoringRef = useRef(true)
   const currentThemeRef = useRef<'light' | 'dark'>('dark')
@@ -35,12 +47,17 @@ export const App: React.FC = () => {
 
   // Double-rAF handshake: signals to main process once the initial frame is rendered to display window with 0 blank frames
   useEffect(() => {
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
+    let raf2: number | null = null
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
         perfTracker.record('first_rendered_frame')
         window.isDelulu?.notifyRendererReady?.()
       })
     })
+    return () => {
+      cancelAnimationFrame(raf1)
+      if (raf2 !== null) cancelAnimationFrame(raf2)
+    }
   }, [])
 
   // Coordinate click-through pass-through for transparent window regions
@@ -111,6 +128,8 @@ export const App: React.FC = () => {
 
   const currentModeRef = useRef(currentMode)
   currentModeRef.current = currentMode
+  const machineStateRef = useRef(machineState)
+  machineStateRef.current = machineState
   const isChargingActiveRef = useRef(isChargingActive)
   isChargingActiveRef.current = isChargingActive
   const isNotificationActiveRef = useRef(isNotificationActive)
@@ -122,7 +141,6 @@ export const App: React.FC = () => {
   const hasShownWelcomeRef = useRef(false)
 
   const prevChargingRef = useRef<boolean | null>(null)
-  const prevEnergySaverRef = useRef<boolean | null>(null)
   const prevBatteryPercentRef = useRef<number | null>(null)
   const wasLowBatteryTriggeredRef = useRef<boolean>(false)
   const isStartupRef = useRef(true)
@@ -253,6 +271,47 @@ export const App: React.FC = () => {
       root.style.setProperty('--wallpaper-accent-glow', accentGlow)
       root.style.setProperty('--wallpaper-accent-foreground', textOnAccent)
 
+      // Dynamic RGB triplet and derived translucent glass tokens
+      root.style.setProperty('--accent-rgb', `${pr}, ${pg}, ${pb}`)
+      root.style.setProperty(
+        '--surface-active-glass',
+        isLight
+          ? `linear-gradient(135deg, rgba(${pr}, ${pg}, ${pb}, 0.18) 0%, rgba(${pr}, ${pg}, ${pb}, 0.06) 68%, rgba(255, 255, 255, 0.92) 100%)`
+          : `linear-gradient(135deg, rgba(${pr}, ${pg}, ${pb}, 0.22) 0%, rgba(${pr}, ${pg}, ${pb}, 0.08) 65%, rgba(19, 21, 25, 0.86) 100%)`
+      )
+      root.style.setProperty(
+        '--surface-active-glass-hover',
+        isLight
+          ? `linear-gradient(135deg, rgba(${pr}, ${pg}, ${pb}, 0.24) 0%, rgba(${pr}, ${pg}, ${pb}, 0.09) 68%, rgba(255, 255, 255, 0.97) 100%)`
+          : `linear-gradient(135deg, rgba(${pr}, ${pg}, ${pb}, 0.28) 0%, rgba(${pr}, ${pg}, ${pb}, 0.12) 65%, rgba(24, 27, 32, 0.90) 100%)`
+      )
+      root.style.setProperty(
+        '--surface-active-border',
+        isLight ? `rgba(${pr}, ${pg}, ${pb}, 0.36)` : `rgba(${pr}, ${pg}, ${pb}, 0.34)`
+      )
+      root.style.setProperty(
+        '--surface-active-shadow',
+        isLight
+          ? `0 4px 14px -4px rgba(${pr}, ${pg}, ${pb}, 0.18)`
+          : `0 4px 16px -4px rgba(${pr}, ${pg}, ${pb}, 0.22)`
+      )
+      root.style.setProperty(
+        '--accent-pill-bg',
+        isLight
+          ? `linear-gradient(135deg, rgba(${pr}, ${pg}, ${pb}, 0.96) 0%, rgba(${pr}, ${pg}, ${pb}, 0.84) 100%)`
+          : `linear-gradient(135deg, rgba(${pr}, ${pg}, ${pb}, 0.98) 0%, rgba(${pr}, ${pg}, ${pb}, 0.82) 100%)`
+      )
+      root.style.setProperty(
+        '--accent-pill-shadow',
+        isLight ? `0 3px 10px rgba(${pr}, ${pg}, ${pb}, 0.22)` : `0 3px 12px rgba(${pr}, ${pg}, ${pb}, 0.26)`
+      )
+      root.style.setProperty(
+        '--slider-capsule-bg',
+        isLight
+          ? `linear-gradient(90deg, rgba(${pr}, ${pg}, ${pb}, 0.14) 0%, rgba(255, 255, 255, 0.84) 32%, rgba(246, 248, 253, 0.92) 100%)`
+          : `linear-gradient(90deg, rgba(${pr}, ${pg}, ${pb}, 0.18) 0%, rgba(22, 24, 28, 0.80) 32%, rgba(18, 20, 24, 0.88) 100%)`
+      )
+
       // Bridge tokens for consistent propagation across all 7 tabs and island shell
       root.style.setProperty('--hitodama-accent', primary)
       root.style.setProperty('--accent-primary', primary)
@@ -331,50 +390,83 @@ export const App: React.FC = () => {
   // Initialize data, preferences, theme, and IPC event subscriptions
   useEffect(() => {
     if (!window.isDelulu) return
+    let isMounted = true
 
     // 1. Load preferences & sync theme
-    window.isDelulu.getPreferences().then((loadedPrefs) => {
-      setPreferences(loadedPrefs)
-      if (loadedPrefs.appearance === 'system') {
-        window.isDelulu.getResolvedTheme().then(applyTheme)
-      } else {
-        applyTheme(loadedPrefs.appearance)
-      }
-    })
+    window.isDelulu
+      .getPreferences()
+      .then((loadedPrefs) => {
+        if (!isMounted) return
+        setPreferences(loadedPrefs)
+        if (loadedPrefs.appearance === 'system') {
+          window.isDelulu
+            .getResolvedTheme()
+            .then((resolved) => {
+              if (isMounted) applyTheme(resolved)
+            })
+            .catch(() => {})
+        } else {
+          applyTheme(loadedPrefs.appearance)
+        }
+      })
+      .catch(() => {})
 
     // Sync initial mode with native window state
     if (window.isDelulu.getIslandMode) {
-      window.isDelulu.getIslandMode().then((loadedMode) => {
-        if (welcomePhaseRef.current === 'active' || isNotificationActiveRef.current) return
-        if (loadedMode === 'hidden') {
-          hide()
-        } else if (loadedMode === 'expanded') {
-          expand()
-        } else if (loadedMode === 'collapsed') {
-          collapse()
-        }
-      })
+      window.isDelulu
+        .getIslandMode()
+        .then((loadedMode) => {
+          if (!isMounted) return
+          if (welcomePhaseRef.current === 'active' || isNotificationActiveRef.current) return
+          if (loadedMode === 'hidden') {
+            hide()
+          } else if (loadedMode === 'expanded') {
+            expand()
+          } else if (loadedMode === 'collapsed') {
+            collapse()
+          }
+        })
+        .catch(() => {})
     }
 
     // 2. Initial telemetry & services load (deferred slightly to avoid CPU contention with initial paint & welcome entrance)
     const secondaryLoadTimer = setTimeout(() => {
-      if (window.isDelulu) {
-        window.isDelulu.getSystemStats().then(setSystemStats)
-        window.isDelulu.getClipboardHistory().then(setClipboardItems)
-        window.isDelulu.getMediaState().then(setMediaState)
-        window.isDelulu.getRoutines().then(setRoutines)
+      if (!isMounted || !window.isDelulu) return
+      window.isDelulu.getSystemStats().then((s) => isMounted && setSystemStats(s)).catch(() => {})
+      window.isDelulu.getClipboardHistory().then((c) => isMounted && setClipboardItems(c)).catch(() => {})
+      window.isDelulu.getMediaState().then((m) => isMounted && setMediaState(m)).catch(() => {})
+      if (window.isDelulu.getQuickSettingsState) {
+        window.isDelulu
+          .getQuickSettingsState()
+          .then((qs) => {
+            if (isMounted && qs) setQuickSettingsState(qs)
+          })
+          .catch(() => {})
       }
     }, 450)
 
     // 3. Subscriptions
     const unsubSystem = window.isDelulu.onSystemStatsUpdate(setSystemStats)
     const unsubClip = window.isDelulu.onClipboardUpdate(setClipboardItems)
+    const unsubQuickSettings = window.isDelulu?.onQuickSettingsUpdate
+      ? window.isDelulu.onQuickSettingsUpdate((qs) => {
+          if (qs) setQuickSettingsState(qs)
+        })
+      : () => {}
 
     const unsubMode = window.isDelulu.onIslandModeChanged((nextMode) => {
       if (welcomePhaseRef.current === 'active' || isNotificationActiveRef.current) return
       if (nextMode === currentModeRef.current) return
       if (nextMode === 'expanded') {
         expand()
+        if (window.isDelulu?.getQuickSettingsState) {
+          window.isDelulu
+            .getQuickSettingsState()
+            .then((qs) => {
+              if (isMounted && qs) setQuickSettingsState(qs)
+            })
+            .catch(() => {})
+        }
       } else if (nextMode === 'collapsed') {
         collapse()
       } else if (nextMode === 'hidden') {
@@ -421,14 +513,19 @@ export const App: React.FC = () => {
     const unsubPrefs = window.isDelulu.onPreferencesChanged((updatedPrefs) => {
       setPreferences(updatedPrefs)
       if (updatedPrefs.appearance === 'system') {
-        window.isDelulu.getResolvedTheme().then(applyTheme)
+        window.isDelulu
+          .getResolvedTheme()
+          .then((resolved) => {
+            if (isMounted) applyTheme(resolved)
+          })
+          .catch(() => {})
       } else {
         applyTheme(updatedPrefs.appearance)
       }
     })
 
     const unsubTheme = window.isDelulu.onThemeChanged((theme) => {
-      if (preferences?.appearance === 'system') {
+      if (preferencesRef.current?.appearance === 'system') {
         applyTheme(theme)
       }
     })
@@ -449,8 +546,6 @@ export const App: React.FC = () => {
           const prevConnected = prevChargingRef.current
           const pct = state.percent
           const prevPct = prevBatteryPercentRef.current
-          const isEnergySaver = state.isEnergySaver === true
-          const prevEnergySaver = prevEnergySaverRef.current
 
           // Reset low battery trigger if battery rises strictly above 30%
           if (pct !== null && pct > 30) {
@@ -490,9 +585,6 @@ export const App: React.FC = () => {
 
           prevChargingRef.current = isConnected
           prevBatteryPercentRef.current = pct
-          if (state.isEnergySaver !== null && state.isEnergySaver !== undefined) {
-            prevEnergySaverRef.current = isEnergySaver
-          }
         })
       : () => {}
 
@@ -544,56 +636,59 @@ export const App: React.FC = () => {
 
     // Load initial battery and welcome state together to prevent startup race conditions
     Promise.all([
-      window.isDelulu && window.isDelulu.checkWelcome
+      window.isDelulu.checkWelcome
         ? window.isDelulu.checkWelcome()
         : Promise.resolve({ shouldWelcome: false }),
       window.isDelulu.getBatteryState()
-    ]).then(([{ shouldWelcome }, initial]) => {
-      setBatteryState(initial)
-      setMachineBatteryState(initial)
-      const isConnected = initial.isOnAC === true || initial.isCharging === true
-      prevChargingRef.current = isConnected
-      prevBatteryPercentRef.current = initial.percent
-      if (initial.isEnergySaver !== null && initial.isEnergySaver !== undefined) {
-        prevEnergySaverRef.current = initial.isEnergySaver === true
-      }
+    ])
+      .then(([{ shouldWelcome }, initial]) => {
+        if (!isMounted) return
+        setBatteryState(initial)
+        setMachineBatteryState(initial)
+        const isConnected = initial.isOnAC === true || initial.isCharging === true
+        prevChargingRef.current = isConnected
+        prevBatteryPercentRef.current = initial.percent
 
-      console.log(
-        `[APP ${Date.now()}] [is-delulu:renderer] Startup baseline: shouldWelcome=${shouldWelcome}, isConnected=${isConnected}, pct=${initial.percent}%`
-      )
+        console.log(
+          `[APP ${Date.now()}] [is-delulu:renderer] Startup baseline: shouldWelcome=${shouldWelcome}, isConnected=${isConnected}, pct=${initial.percent}%`
+        )
 
-      if (shouldWelcome) {
-        if (isConnected) {
-          console.log(
-            `[APP ${Date.now()}] [is-delulu:renderer] Startup with charger connected: queuing startup charging notification to play after welcome greeting.`
-          )
-          enqueueNotification({ type: 'charging', state: initial }, 'startup_charging')
-        } else if (initial.percent !== null && initial.percent <= 30) {
-          wasLowBatteryTriggeredRef.current = true
-          console.log(
-            `[APP ${Date.now()}] [is-delulu:renderer] Startup with low battery: queuing low-battery notification.`
-          )
-          enqueueNotification({ type: 'low_battery', target: initial }, 'startup_low_battery')
+        if (shouldWelcome) {
+          if (isConnected) {
+            console.log(
+              `[APP ${Date.now()}] [is-delulu:renderer] Startup with charger connected: queuing startup charging notification to play after welcome greeting.`
+            )
+            enqueueNotification({ type: 'charging', state: initial }, 'startup_charging')
+          } else if (initial.percent !== null && initial.percent <= 30) {
+            wasLowBatteryTriggeredRef.current = true
+            console.log(
+              `[APP ${Date.now()}] [is-delulu:renderer] Startup with low battery: queuing low-battery notification.`
+            )
+            enqueueNotification({ type: 'low_battery', target: initial }, 'startup_low_battery')
+          }
+
+          if (welcomePhaseRef.current !== 'active') {
+            triggerWelcome(true)
+          }
+        } else {
+          hasShownWelcomeRef.current = true
+          if (isConnected) {
+            triggerCharging(initial, false)
+          }
         }
 
-        if (welcomePhaseRef.current !== 'active') {
-          triggerWelcome(true)
-        }
-      } else {
-        hasShownWelcomeRef.current = true
-        if (isConnected) {
-          triggerCharging(initial, false)
-        }
-      }
-
-      isStartupRef.current = false
-    })
+        isStartupRef.current = false
+      })
+      .catch(() => {})
 
     // Load initial accent palette and subscribe to updates
     if (window.isDelulu.getAccentPalette) {
-      window.isDelulu.getAccentPalette().then((palette) => {
-        applyAccentPalette(palette, currentThemeRef.current)
-      })
+      window.isDelulu
+        .getAccentPalette()
+        .then((palette) => {
+          if (isMounted) applyAccentPalette(palette, currentThemeRef.current)
+        })
+        .catch(() => {})
     }
 
     const unsubAccent = window.isDelulu.onAccentPaletteChanged
@@ -603,10 +698,12 @@ export const App: React.FC = () => {
       : () => {}
 
     return () => {
+      isMounted = false
       clearTimeout(secondaryLoadTimer)
       unsubStartWelcome()
       unsubSystem()
       unsubClip()
+      unsubQuickSettings()
       unsubMedia()
       unsubBattery()
       unsubCharging()
@@ -626,68 +723,98 @@ export const App: React.FC = () => {
     setSystemStats,
     setClipboardItems,
     setMediaState,
-    setRoutines,
     setPreferences,
+    setStatusMessage,
     setBatteryState,
+    setQuickSettingsState,
     setMachineBatteryState,
     triggerCharging,
     triggerEnergySaver,
     triggerLowBattery,
     triggerWelcome,
-    dismissWelcome,
     dismissCharging,
-    dismissNotification,
+    enqueueNotification,
     applyTheme,
+    applyAccentPalette,
     expand,
     collapse,
+    hide,
     reveal,
     handlePointerEnter,
     handlePointerLeave,
-    clearTimer,
-    preferences?.appearance
+    clearTimer
   ])
 
   // Recalculate and synchronize surface bounds when mode, dimensions, active tab, or notification states change
   useEffect(() => {
     let resizeObserver: ResizeObserver | null = null
+    let rafId: number | null = null
+    let trailingTimer: NodeJS.Timeout | null = null
+    let lastIpcSentAt = 0
+    let lastSent = { x: -1, y: -1, width: -1, height: -1 }
+    const surfaceEl = document.getElementById('island-surface')
 
-    const updateRect = () => {
-      const surface = document.getElementById('island-surface')
+    const updateRect = (forceIpc = false) => {
+      const surface = surfaceEl ?? document.getElementById('island-surface')
       if (surface) {
         const r = surface.getBoundingClientRect()
         cachedSurfaceRectRef.current = { left: r.left, right: r.right, top: r.top, bottom: r.bottom }
-        if (window.isDelulu?.updateSurfaceBounds) {
-          window.isDelulu.updateSurfaceBounds({
-            x: Math.round(r.left),
-            y: Math.round(r.top),
-            width: Math.round(r.width),
-            height: Math.round(r.height)
-          })
+        const rounded = {
+          x: Math.round(r.left),
+          y: Math.round(r.top),
+          width: Math.round(r.width),
+          height: Math.round(r.height)
+        }
+        const now = performance.now()
+        const changed =
+          rounded.x !== lastSent.x ||
+          rounded.y !== lastSent.y ||
+          rounded.width !== lastSent.width ||
+          rounded.height !== lastSent.height
+        if (window.isDelulu?.updateSurfaceBounds && changed) {
+          if (forceIpc || now - lastIpcSentAt >= 48) {
+            lastSent = rounded
+            lastIpcSentAt = now
+            window.isDelulu.updateSurfaceBounds(rounded)
+          } else {
+            if (trailingTimer) clearTimeout(trailingTimer)
+            trailingTimer = setTimeout(() => {
+              trailingTimer = null
+              updateRect(true)
+            }, 64)
+          }
         }
       } else {
         cachedSurfaceRectRef.current = null
       }
     }
 
-    updateRect()
+    const scheduleRectUpdate = () => {
+      if (rafId !== null) return
+      rafId = requestAnimationFrame(() => {
+        rafId = null
+        updateRect(false)
+      })
+    }
+
+    updateRect(true)
 
     // Observe live DOM layout changes of island-surface to eliminate stale cached bounds
-    const surfaceEl = document.getElementById('island-surface')
     if (surfaceEl && typeof ResizeObserver !== 'undefined') {
-      resizeObserver = new ResizeObserver(() => {
-        updateRect()
-      })
+      resizeObserver = new ResizeObserver(scheduleRectUpdate)
       resizeObserver.observe(surfaceEl)
     }
 
-    const timer = setTimeout(updateRect, 100)
-    window.addEventListener('resize', updateRect)
+    const timer = setTimeout(() => updateRect(true), 320)
+    window.addEventListener('resize', scheduleRectUpdate)
     return () => {
       clearTimeout(timer)
+      if (trailingTimer) clearTimeout(trailingTimer)
+      if (rafId !== null) cancelAnimationFrame(rafId)
       if (resizeObserver) {
         resizeObserver.disconnect()
       }
-      window.removeEventListener('resize', updateRect)
+      window.removeEventListener('resize', scheduleRectUpdate)
     }
   }, [currentMode, activeTab, isChargingActive, isNotificationActive, activeNotification])
 
@@ -722,7 +849,7 @@ export const App: React.FC = () => {
       }
 
       // 2. While island is hidden, ensure clicks pass through transparent window
-      if (currentMode === 'hidden') {
+      if (currentModeRef.current === 'hidden') {
         updateMouseHitTest(false)
         return
       }
@@ -755,7 +882,7 @@ export const App: React.FC = () => {
         wasInsidePointerRef.current = isInside
         if (isInside) {
           handlePointerEnter()
-        } else if (machineState !== 'NORMAL_REVEALING') {
+        } else if (machineStateRef.current !== 'NORMAL_REVEALING') {
           handlePointerLeave()
         }
       }
@@ -764,14 +891,18 @@ export const App: React.FC = () => {
     const handleWindowMouseLeave = (): void => {
       wasInsidePointerRef.current = false
       updateMouseHitTest(false)
-      if (!isNotificationActiveRef.current && !preferences?.isPinned && machineState !== 'NORMAL_REVEALING') {
+      if (
+        !isNotificationActiveRef.current &&
+        !preferencesRef.current?.isPinned &&
+        machineStateRef.current !== 'NORMAL_REVEALING'
+      ) {
         handlePointerLeave()
       }
     }
 
     const handleWindowBlur = (): void => {
-      // If expanded and user clicked away into another app, collapse back to pill
-      if (currentMode === 'expanded') {
+      // If expanded and unpinned, collapse back to pill when user clicks away
+      if (currentModeRef.current === 'expanded' && !preferencesRef.current?.isPinned) {
         collapse()
       }
     }
@@ -784,7 +915,7 @@ export const App: React.FC = () => {
       window.removeEventListener('mouseleave', handleWindowMouseLeave)
       window.removeEventListener('blur', handleWindowBlur)
     }
-  }, [currentMode, handlePointerEnter, handlePointerLeave, updateMouseHitTest])
+  }, [collapse, handlePointerEnter, handlePointerLeave, updateMouseHitTest])
 
   // Handle Escape key to collapse
   useEffect(() => {

@@ -7,7 +7,13 @@ interface IslandHeaderProps {
 }
 
 export const IslandHeader: React.FC<IslandHeaderProps> = ({ onCollapse }) => {
-  const { preferences, setPreferences, activeTab, setActiveTab, setStatusMessage } = useIslandStore()
+  const userName = useIslandStore((s) => s.preferences?.userName)
+  const clockFormat = useIslandStore((s) => s.preferences?.clockFormat)
+  const isPinned = useIslandStore((s) => Boolean(s.preferences?.isPinned))
+  const setPreferences = useIslandStore((s) => s.setPreferences)
+  const activeTab = useIslandStore((s) => s.activeTab)
+  const setActiveTab = useIslandStore((s) => s.setActiveTab)
+  const setStatusMessage = useIslandStore((s) => s.setStatusMessage)
   const [greeting, setGreeting] = useState<string>('')
   const [timeStr, setTimeStr] = useState<string>('')
 
@@ -20,31 +26,35 @@ export const IslandHeader: React.FC<IslandHeaderProps> = ({ onCollapse }) => {
       if (hour < 12) baseGreeting = 'Good morning'
       else if (hour < 17) baseGreeting = 'Good afternoon'
 
-      const name = preferences?.userName?.trim()
-      setGreeting(name ? `${baseGreeting}, ${name}` : baseGreeting)
+      const name = userName?.trim()
+      const nextGreeting = name ? `${baseGreeting}, ${name}` : baseGreeting
+      setGreeting((prev) => (prev === nextGreeting ? prev : nextGreeting))
 
-      const is12h = preferences?.clockFormat === '12h'
-      setTimeStr(
-        now.toLocaleTimeString([], {
-          hour: is12h ? 'numeric' : '2-digit',
-          minute: '2-digit',
-          second: '2-digit',
-          hour12: is12h
-        })
-      )
+      const is12h = clockFormat === '12h'
+      const nextTime = now.toLocaleTimeString([], {
+        hour: is12h ? 'numeric' : '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: is12h
+      })
+      setTimeStr((prev) => (prev === nextTime ? prev : nextTime))
     }
 
     updateHeaderClock()
     const timer = setInterval(updateHeaderClock, 1000)
     return () => clearInterval(timer)
-  }, [preferences?.userName, preferences?.clockFormat])
+  }, [userName, clockFormat])
 
   const handleTogglePin = async (): Promise<void> => {
-    const next = !preferences?.isPinned
+    const next = !isPinned
     setPreferences({ isPinned: next })
-    if (window.isDelulu) {
-      await window.isDelulu.updatePreferences({ isPinned: next })
-      setStatusMessage(next ? 'Island pinned open' : 'Island unpinned (auto-hide active)')
+    try {
+      if (window.isDelulu) {
+        await window.isDelulu.updatePreferences({ isPinned: next })
+        setStatusMessage(next ? 'Island pinned open' : 'Island unpinned (auto-hide active)')
+      }
+    } catch (err) {
+      console.warn('[IslandHeader] Failed to toggle pin:', err)
     }
   }
 
@@ -126,9 +136,9 @@ export const IslandHeader: React.FC<IslandHeaderProps> = ({ onCollapse }) => {
           title="Personalization Settings"
           onClick={handleOpenSettings}
           style={{
-            color: activeTab === 'settings' ? 'var(--accent)' : 'var(--text-secondary)',
-            borderColor: activeTab === 'settings' ? 'var(--border-active)' : 'var(--border-subtle)',
-            backgroundColor: activeTab === 'settings' ? 'var(--accent-subtle)' : undefined
+            color: activeTab === 'settings' ? 'var(--text-accent, var(--accent))' : 'var(--text-secondary)',
+            borderColor: activeTab === 'settings' ? 'var(--surface-active-border)' : 'var(--surface-glass-border)',
+            background: activeTab === 'settings' ? 'var(--surface-active-glass)' : undefined
           }}
           aria-label="Settings"
         >
@@ -137,12 +147,12 @@ export const IslandHeader: React.FC<IslandHeaderProps> = ({ onCollapse }) => {
 
         <button
           className="btn-icon"
-          title={preferences?.isPinned ? 'Unpin Island (Enable Auto-hide)' : 'Pin Island Open'}
+          title={isPinned ? 'Unpin Island (Enable Auto-hide)' : 'Pin Island Open'}
           onClick={handleTogglePin}
           style={{
-            color: preferences?.isPinned ? 'var(--accent)' : 'var(--text-secondary)',
-            borderColor: preferences?.isPinned ? 'var(--border-active)' : 'var(--border-subtle)',
-            backgroundColor: preferences?.isPinned ? 'var(--accent-subtle)' : undefined
+            color: isPinned ? 'var(--text-accent, var(--accent))' : 'var(--text-secondary)',
+            borderColor: isPinned ? 'var(--surface-active-border)' : 'var(--surface-glass-border)',
+            background: isPinned ? 'var(--surface-active-glass)' : undefined
           }}
           aria-label="Toggle Pin"
         >

@@ -77,12 +77,12 @@ console.log('=== RUNNING WALLPAPER ACCENT ADAPTIVE EXTRACTION TEST SUITE ===');
 {
   const HITODAMA_TAB_DIMENSIONS = {
     controls: { width: 768, height: 468 },
-    today: { width: 880, height: 442 },
-    stats: { width: 880, height: 338 },
-    clipboard: { width: 880, height: 446 },
+    today: { width: 880, height: 500 },
+    stats: { width: 880, height: 420 },
+    clipboard: { width: 880, height: 506 },
     apps: { width: 720, height: 638 },
     wallpaper: { width: 1040, height: 404 },
-    power: { width: 640, height: 236 }
+    power: { width: 700, height: 472 }
   };
 
   const headerH = 39;
@@ -94,7 +94,7 @@ console.log('=== RUNNING WALLPAPER ACCENT ADAPTIVE EXTRACTION TEST SUITE ===');
   const cardBottomClearance = (contentAreaH - cardH) / 2 + 14; // includes bottom padding
   const cornerRadius = 22;
 
-  assert(powerH === 236, 'Power tab height must be 236px');
+  assert(powerH === 472, 'Power tab height must be 472px to accommodate Application Management');
   assert(contentAreaH >= cardH + 40, 'Content area must allocate ample vertical space for 92px cards');
   assert(cardBottomClearance > cornerRadius, `Card bottom clearance (${cardBottomClearance}px) must exceed 22px corner radius`);
   console.log('[PASS] Test 5: Power tab dimensions eliminate vertical clipping and corner overlap');

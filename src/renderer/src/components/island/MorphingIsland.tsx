@@ -83,10 +83,9 @@ export const MorphingIsland: React.FC<MorphingIslandProps> = ({
   onWelcomeComplete
 }) => {
   const isAnyNotificationActive = isNotificationActive || isChargingActive
-  const preferences = useIslandStore((s) => s.preferences)
+  const clockFormat = useIslandStore((s) => s.preferences?.clockFormat)
   const activeTab = useIslandStore((s) => s.activeTab)
   const setActiveTab = useIslandStore((s) => s.setActiveTab)
-  const setStatusMessage = useIslandStore((s) => s.setStatusMessage)
   const isExpanded = mode === 'expanded'
   const isHidden = mode === 'hidden'
   const [time, setTime] = useState<string>('')
@@ -112,21 +111,6 @@ export const MorphingIsland: React.FC<MorphingIslandProps> = ({
   })
 
   const [greeting, setGreeting] = useState<WelcomeGreeting>(() => pickRandomGreeting())
-
-  // Synchronize welcomeStage & greeting on welcomeKey / welcomeActive prop updates during render
-  const [prevWelcomeKey, setPrevWelcomeKey] = useState(welcomeKey)
-  const [prevWelcomeActive, setPrevWelcomeActive] = useState(welcomeActive)
-  if (welcomeKey !== prevWelcomeKey || welcomeActive !== prevWelcomeActive) {
-    setPrevWelcomeKey(welcomeKey)
-    setPrevWelcomeActive(welcomeActive)
-    if (welcomeActive) {
-      setWelcomeStage('entering')
-      const chosen = pickRandomGreeting()
-      setGreeting(chosen)
-    } else {
-      setWelcomeStage('done')
-    }
-  }
 
   const welcomeTimersRef = React.useRef<NodeJS.Timeout[]>([])
   const welcomeSessionIdRef = React.useRef(0)
@@ -169,6 +153,7 @@ export const MorphingIsland: React.FC<MorphingIslandProps> = ({
     const sid = ++welcomeSessionIdRef.current
     clearWelcomeTimers()
     entranceCompletedRef.current = false
+    setGreeting(pickRandomGreeting())
 
     const prefersReducedMotion =
       typeof window !== 'undefined' &&
@@ -314,48 +299,33 @@ export const MorphingIsland: React.FC<MorphingIslandProps> = ({
   }, [welcomeStage, greeting])
 
   useEffect(() => {
-    if (isHidden) return
+    if (isHidden || isExpanded) return
     const updateTime = (): void => {
       const now = new Date()
-      const is12h = preferences?.clockFormat === '12h'
-      setTime(
-        now.toLocaleTimeString([], {
-          hour: is12h ? 'numeric' : '2-digit',
-          minute: '2-digit',
-          hour12: is12h
-        })
-      )
+      const is12h = clockFormat === '12h'
+      const formatted = now.toLocaleTimeString([], {
+        hour: is12h ? 'numeric' : '2-digit',
+        minute: '2-digit',
+        hour12: is12h
+      })
+      setTime((prev) => (prev === formatted ? prev : formatted))
     }
     updateTime()
     const timer = setInterval(updateTime, 1000)
     return () => clearInterval(timer)
-  }, [preferences?.clockFormat, isHidden])
-
-  const handleExecuteAction = async (id: string, target?: string): Promise<void> => {
-    if (id === 'calendar' || id === 'cmd-open-calendar') {
-      setActiveTab('today')
-      return
-    }
-    if (window.isDelulu) {
-      if (id.startsWith('cmd-')) {
-        const result = await window.isDelulu.runCommand(id)
-        setStatusMessage(result.message)
-      } else {
-        const result = await window.isDelulu.launchShortcut(id, target)
-        setStatusMessage(result.message)
-      }
-    } else {
-      setStatusMessage(`Action triggered: ${id}`)
-    }
-  }
+  }, [clockFormat, isHidden, isExpanded])
 
   const [windowWidth, setWindowWidth] = useState<number>(
     typeof window !== 'undefined' ? window.innerWidth : WINDOW_CONFIG.width
+  )
+  const [windowHeight, setWindowHeight] = useState<number>(
+    typeof window !== 'undefined' ? window.innerHeight : WINDOW_CONFIG.height
   )
 
   useEffect(() => {
     const handleResize = (): void => {
       setWindowWidth(window.innerWidth)
+      setWindowHeight(window.innerHeight)
     }
     window.addEventListener('resize', handleResize)
     return () => window.removeEventListener('resize', handleResize)
@@ -381,16 +351,24 @@ export const MorphingIsland: React.FC<MorphingIslandProps> = ({
   const greetingHeight = 42
 
   const normalizedTab = normalizeTab(activeTab)
+
+  useEffect(() => {
+    window.isDelulu?.setActiveTab?.(normalizedTab)?.catch(() => {})
+  }, [normalizedTab])
+
   const tabDim = HITODAMA_TAB_DIMENSIONS[normalizedTab] ?? { width: 768, height: 468 }
 
+  const responsiveWidth = Math.min(tabDim.width, Math.max(320, windowWidth - 16))
+  const responsiveHeight = Math.min(tabDim.height, Math.max(240, windowHeight - 12))
+
   const targetWidth = isExpanded
-    ? tabDim.width
+    ? responsiveWidth
     : isChargingExpanded
     ? 320
     : WINDOW_CONFIG.pill.width
 
   const targetHeight = isExpanded
-    ? tabDim.height
+    ? responsiveHeight
     : isChargingExpanded || isGreetingActive
     ? greetingHeight
     : WINDOW_CONFIG.pill.height
@@ -432,7 +410,7 @@ export const MorphingIsland: React.FC<MorphingIslandProps> = ({
       <motion.div
         key={`island-glow-${welcomeKey}`}
         aria-hidden="true"
-        className="island-accent-glow"
+        className={`island-accent-glow${isHidden || isExpanded ? ' paused' : ''}`}
         initial={isEntering ? { y: -50, opacity: 0 } : false}
         animate={{
           left: integerLeft - 18,
@@ -471,7 +449,7 @@ export const MorphingIsland: React.FC<MorphingIslandProps> = ({
         animate={{
           left: integerLeft - 10,
           y: islandY,
-          opacity: isHidden || isExpanded || isChargingExiting ? 0 : 1
+          opacity: isHidden || isChargingExiting ? 0 : 1
         }}
         transition={islandTransition}
         style={{
@@ -479,7 +457,7 @@ export const MorphingIsland: React.FC<MorphingIslandProps> = ({
           top: 0,
           pointerEvents: 'none',
           zIndex: 101,
-          visibility: isHidden || isExpanded ? 'hidden' : 'visible'
+          visibility: isHidden ? 'hidden' : 'visible'
         }}
       >
         <path d="M 0 0 A 11 11 0 0 1 11 11 L 11 0 Z" fill="#000000" />
@@ -495,7 +473,7 @@ export const MorphingIsland: React.FC<MorphingIslandProps> = ({
         animate={{
           left: integerLeft + targetWidth - 1,
           y: islandY,
-          opacity: isHidden || isExpanded || isChargingExiting ? 0 : 1
+          opacity: isHidden || isChargingExiting ? 0 : 1
         }}
         transition={islandTransition}
         style={{
@@ -503,7 +481,7 @@ export const MorphingIsland: React.FC<MorphingIslandProps> = ({
           top: 0,
           pointerEvents: 'none',
           zIndex: 101,
-          visibility: isHidden || isExpanded ? 'hidden' : 'visible'
+          visibility: isHidden ? 'hidden' : 'visible'
         }}
       >
         <path d="M 0 0 L 0 11 A 11 11 0 0 1 11 0 Z" fill="#000000" />
@@ -600,7 +578,7 @@ export const MorphingIsland: React.FC<MorphingIslandProps> = ({
       >
         {/* Wallpaper-adaptive animated gradient — three color orbs drift independently */}
         <div
-          className={`island-gradient-stage${isExpanded ? ' expanded' : ''}`}
+          className={`island-gradient-stage${isExpanded ? ' expanded' : ''}${isHidden || !isExpanded ? ' paused' : ''}`}
           aria-hidden="true"
           style={{
             visibility: isHidden || !isExpanded ? 'hidden' : 'visible',

@@ -1,7 +1,8 @@
 import { nativeImage, app } from 'electron'
 import { join } from 'path'
-import { existsSync, statSync, watch, FSWatcher, readFileSync, writeFileSync } from 'fs'
-import { exec } from 'child_process'
+import { existsSync, statSync, watch, FSWatcher, readFileSync } from 'fs'
+import { stat, writeFile } from 'fs/promises'
+import { exec, execFile } from 'child_process'
 import { AccentPalette, UserPreferences } from '../../shared/types'
 
 // Cache palette based on path and modified time
@@ -35,7 +36,7 @@ function savePaletteCache(key: string, palette: AccentPalette): void {
   try {
     const p = getPaletteCacheFilePath()
     if (p) {
-      writeFileSync(p, JSON.stringify({ key, palette }), 'utf-8')
+      void writeFile(p, JSON.stringify({ key, palette }), 'utf-8').catch(() => {})
     }
   } catch {}
 }
@@ -44,6 +45,7 @@ function savePaletteCache(key: string, palette: AccentPalette): void {
 let themesWatcher: FSWatcher | null = null
 let pollTimer: NodeJS.Timeout | null = null
 let watchDebounceTimer: NodeJS.Timeout | null = null
+let initialCheckTimer: NodeJS.Timeout | null = null
 let lastKnownPath = ''
 let lastKnownMtime = 0
 
@@ -191,36 +193,134 @@ export function generatePaletteFromHex(hex: string): AccentPalette {
 }
 
 let cachedRegistryWallpaperPath: string | null = null
+let cachedWallpaperSource = 'none'
 let isRegistryQueryPending = false
+let desktopChangeListeners: ((info: { filePath: string | null; source: string }) => void)[] = []
+
+export function onDesktopWallpaperChange(
+  cb: (info: { filePath: string | null; source: string }) => void
+): () => void {
+  desktopChangeListeners.push(cb)
+  return () => {
+    desktopChangeListeners = desktopChangeListeners.filter((l) => l !== cb)
+  }
+}
+
+function notifyDesktopWallpaperListeners(filePath: string | null, source: string): void {
+  for (const listener of desktopChangeListeners) {
+    try {
+      listener({ filePath, source })
+    } catch {
+      // ignore listener error
+    }
+  }
+}
+
+export function decodeTranscodedImageCacheHex(hexStr: string): string | null {
+  try {
+    const cleanHex = hexStr.replace(/[^0-9a-fA-F]/g, '')
+    if (cleanHex.length <= 48) return null
+    const buf = Buffer.from(cleanHex, 'hex')
+    if (buf.length <= 24) return null
+    const rawStr = buf.subarray(24).toString('utf16le')
+    const nullIdx = rawStr.indexOf('\0')
+    const candidate = (nullIdx >= 0 ? rawStr.slice(0, nullIdx) : rawStr).trim()
+    if (!candidate) return null
+    return candidate
+  } catch {
+    return null
+  }
+}
+
+function isTranscodedThemeFile(p: string): boolean {
+  return p.toLowerCase().replace(/\//g, '\\').endsWith('\\microsoft\\windows\\themes\\transcodedwallpaper')
+}
+
+export function resolveWindowsDesktopWallpaperAsync(): Promise<{
+  filePath: string | null
+  source: string
+}> {
+  if (process.platform !== 'win32') {
+    return Promise.resolve({ filePath: null, source: 'non-win32' })
+  }
+
+  return new Promise((resolve) => {
+    execFile(
+      'reg.exe',
+      ['query', 'HKCU\\Control Panel\\Desktop'],
+      { windowsHide: true, timeout: 3000 },
+      (err, stdout) => {
+        if (!err && stdout) {
+          // 1. Prefer REG_SZ WallPaper when it points to a concrete non-transcoded file on disk
+          const wallMatch = stdout.match(/^\s*WallPaper\s+REG_SZ\s+(.*)$/im)
+          if (wallMatch && wallMatch[1]) {
+            const candidate = wallMatch[1].trim()
+            if (candidate && !isTranscodedThemeFile(candidate) && existsSync(candidate)) {
+              try {
+                if (statSync(candidate).size > 0) {
+                  cachedRegistryWallpaperPath = candidate
+                  cachedWallpaperSource = 'Registry:WallPaper'
+                  resolve({ filePath: candidate, source: 'Registry:WallPaper' })
+                  return
+                }
+              } catch {}
+            }
+          }
+
+          // 2. Decode REG_BINARY TranscodedImageCache (real source file behind Settings/Photos/Slideshow)
+          const ticMatch = stdout.match(/^\s*TranscodedImageCache\s+REG_BINARY\s+([0-9a-fA-F]+)/im)
+          if (ticMatch && ticMatch[1]) {
+            const decoded = decodeTranscodedImageCacheHex(ticMatch[1])
+            if (decoded && existsSync(decoded)) {
+              try {
+                if (statSync(decoded).size > 0) {
+                  cachedRegistryWallpaperPath = decoded
+                  cachedWallpaperSource = 'Registry:TranscodedImageCache'
+                  resolve({ filePath: decoded, source: 'Registry:TranscodedImageCache' })
+                  return
+                }
+              } catch {}
+            }
+          }
+        }
+
+        // 3. Fallback to TranscodedWallpaper only if real source path is unavailable
+        try {
+          const appData = process.env.APPDATA || ''
+          if (appData) {
+            const transcoded = join(appData, 'Microsoft/Windows/Themes/TranscodedWallpaper')
+            if (existsSync(transcoded) && statSync(transcoded).size > 0) {
+              resolve({ filePath: transcoded, source: 'Themes:TranscodedWallpaper' })
+              return
+            }
+          }
+        } catch {}
+
+        resolve({ filePath: null, source: 'unavailable' })
+      }
+    )
+  })
+}
 
 function triggerAsyncRegistryWallpaperCheck(): void {
   if (isRegistryQueryPending) return
   isRegistryQueryPending = true
-  exec('reg query "HKCU\\Control Panel\\Desktop" /v WallPaper', (err, stdout) => {
+  void resolveWindowsDesktopWallpaperAsync().finally(() => {
     isRegistryQueryPending = false
-    if (!err && stdout) {
-      const match = stdout.match(/WallPaper\s+REG_SZ\s+(.*)/i)
-      if (match && match[1]) {
-        const candidate = match[1].trim()
-        if (candidate && existsSync(candidate)) {
-          try {
-            const st = statSync(candidate)
-            if (st.size > 0) {
-              cachedRegistryWallpaperPath = candidate
-            }
-          } catch {}
-        }
-      }
-    }
   })
 }
 
 /**
- * Retrieves the current Windows desktop wallpaper file path
- * Fast, non-blocking: checks TranscodedWallpaper first (0ms), then registry cache.
+ * Retrieves the current Windows desktop wallpaper file path.
+ * Prefers the authoritative real source path cached from Windows Registry/TranscodedImageCache.
  */
 export function getWindowsWallpaperPath(): string | null {
-  // 1. Check TranscodedWallpaper in Themes directory (instant file stat, 0ms)
+  if (cachedRegistryWallpaperPath && existsSync(cachedRegistryWallpaperPath)) {
+    return cachedRegistryWallpaperPath
+  }
+
+  triggerAsyncRegistryWallpaperCheck()
+
   try {
     const appData = process.env.APPDATA || ''
     if (appData) {
@@ -232,15 +332,11 @@ export function getWindowsWallpaperPath(): string | null {
     }
   } catch {}
 
-  // 2. Fall back to cached registry wallpaper path
-  if (cachedRegistryWallpaperPath && existsSync(cachedRegistryWallpaperPath)) {
-    return cachedRegistryWallpaperPath
-  }
-
-  // 3. Asynchronously trigger background query if not already cached
-  triggerAsyncRegistryWallpaperCheck()
-
   return null
+}
+
+export function getCachedWallpaperSource(): string {
+  return cachedWallpaperSource
 }
 
 /**
@@ -573,11 +669,16 @@ export function resumeWallpaperMonitor(skipPath?: string): void {
   isMonitorPaused = false
   if (skipPath) {
     lastKnownPath = skipPath
+    cachedRegistryWallpaperPath = skipPath
+    cachedWallpaperSource = 'Applied'
     try {
       lastKnownMtime = statSync(skipPath).mtimeMs
     } catch {}
+    notifyDesktopWallpaperListeners(skipPath, 'Applied')
   }
 }
+
+let lastTranscodedMtime = 0
 
 /**
  * Starts automatic wallpaper monitoring and notifies listeners on change.
@@ -586,21 +687,43 @@ export function resumeWallpaperMonitor(skipPath?: string): void {
 export function startWallpaperMonitor(onUpdate: (palette: AccentPalette) => void): void {
   stopWallpaperMonitor()
 
-  const checkWallpaper = (): void => {
+  const checkWallpaper = async (): Promise<void> => {
     if (isMonitorPaused) return
     try {
-      const currentPath = getWindowsWallpaperPath()
+      let transcodedMtime = 0
+      try {
+        const appData = process.env.APPDATA || ''
+        if (appData) {
+          const transcoded = join(appData, 'Microsoft/Windows/Themes/TranscodedWallpaper')
+          const st = await stat(transcoded).catch(() => null)
+          if (st) {
+            transcodedMtime = st.mtimeMs
+          }
+        }
+      } catch {}
+
+      const resolved = await resolveWindowsDesktopWallpaperAsync()
+      const currentPath = resolved.filePath
       if (!currentPath) return
 
       let mtime = 0
       try {
-        mtime = statSync(currentPath).mtimeMs
+        const st = await stat(currentPath).catch(() => null)
+        if (st) mtime = st.mtimeMs
       } catch {}
 
-      if (currentPath !== lastKnownPath || mtime !== lastKnownMtime) {
+      if (
+        currentPath.toLowerCase() !== lastKnownPath.toLowerCase() ||
+        mtime !== lastKnownMtime ||
+        (transcodedMtime > 0 && transcodedMtime !== lastTranscodedMtime)
+      ) {
         lastKnownPath = currentPath
         lastKnownMtime = mtime
-        console.log('[WallpaperService] Wallpaper change detected:', currentPath)
+        if (transcodedMtime > 0) lastTranscodedMtime = transcodedMtime
+
+        console.log('[WallpaperService] Wallpaper change detected:', currentPath, `(${resolved.source})`)
+        notifyDesktopWallpaperListeners(currentPath, resolved.source)
+
         const palette = extractPaletteFromWallpaper(currentPath)
         if (palette) {
           onUpdate(palette)
@@ -612,31 +735,48 @@ export function startWallpaperMonitor(onUpdate: (palette: AccentPalette) => void
   }
 
   // Defer initial check slightly so startup window creation, paint, and welcome animation run at full FPS
-  setTimeout(checkWallpaper, 1200)
+  initialCheckTimer = setTimeout(() => {
+    initialCheckTimer = null
+    void checkWallpaper()
+  }, 900)
 
-  // Watch Themes directory
+  // Watch Themes directory (triggers immediately when Windows Settings or Explorer updates TranscodedWallpaper)
   try {
     const appData = process.env.APPDATA || ''
     const themesDir = join(appData, 'Microsoft/Windows/Themes')
     if (existsSync(themesDir)) {
       themesWatcher = watch(themesDir, (_eventType, _fileName) => {
-        // Debounce to allow Windows file writes to complete cleanly without thrashing
         if (watchDebounceTimer) clearTimeout(watchDebounceTimer)
-        watchDebounceTimer = setTimeout(checkWallpaper, 400)
+        watchDebounceTimer = setTimeout(() => {
+          void checkWallpaper()
+        }, 350)
       })
     }
   } catch (watchErr) {
     console.warn('[WallpaperService] Could not set up fs.watch on Themes dir:', watchErr)
   }
 
-  // Polling fallback every 12s (using lightweight statSync, zero execSync)
-  pollTimer = setInterval(checkWallpaper, 12000)
+  // Lightweight polling fallback every 20s (fs.watch already handles instant updates)
+  pollTimer = setInterval(() => {
+    if (!isIdlePollingPaused && !isMonitorPaused) {
+      void checkWallpaper()
+    }
+  }, 20000)
+}
+
+let isIdlePollingPaused = false
+export function setWallpaperIdlePollingPaused(paused: boolean): void {
+  isIdlePollingPaused = paused
 }
 
 /**
  * Stops wallpaper monitoring
  */
 export function stopWallpaperMonitor(): void {
+  if (initialCheckTimer) {
+    clearTimeout(initialCheckTimer)
+    initialCheckTimer = null
+  }
   if (watchDebounceTimer) {
     clearTimeout(watchDebounceTimer)
     watchDebounceTimer = null

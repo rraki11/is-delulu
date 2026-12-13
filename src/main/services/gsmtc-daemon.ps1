@@ -1,6 +1,7 @@
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media, ContentType = WindowsRuntime] | Out-Null
 [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties, Windows.Media, ContentType = WindowsRuntime] | Out-Null
+[Windows.Storage.Streams.IRandomAccessStreamWithContentType, Windows.Storage.Streams, ContentType = WindowsRuntime] | Out-Null
 
 # 1. Native Windows Master Volume & CoreAudio Session Enumeration
 Add-Type -TypeDefinition @'
@@ -113,74 +114,174 @@ public class AudioProcessInfo {
 }
 
 public class CoreAudioNative {
-    private static IAudioEndpointVolume GetMasterVol() {
-        var enumerator = new MMDeviceEnumeratorComObject() as IMMDeviceEnumerator;
+    private sealed class PidCacheEntry {
+        public string ProcessName;
+        public string MainWindowTitle;
+        public long ExpiresAtTicks;
+    }
+
+    private static readonly Dictionary<int, PidCacheEntry> pidCache = new Dictionary<int, PidCacheEntry>();
+    private static readonly long PidCacheTtlTicks = TimeSpan.TicksPerSecond * 15;
+    private static long nextPidPruneTicks = 0;
+
+    private static void ReleaseCom(object obj) {
+        if (obj != null) {
+            try {
+                if (Marshal.IsComObject(obj)) {
+                    Marshal.FinalReleaseComObject(obj);
+                }
+            } catch {}
+        }
+    }
+
+    private static void ResolveProcessMeta(int pid, out string processName, out string mainWindowTitle) {
+        long now = DateTime.UtcNow.Ticks;
+        PidCacheEntry cached;
+        if (pidCache.TryGetValue(pid, out cached) && now < cached.ExpiresAtTicks) {
+            processName = cached.ProcessName;
+            mainWindowTitle = cached.MainWindowTitle;
+            return;
+        }
+
+        string pName = "Process " + pid;
+        string winTitle = "";
+        try {
+            using (var proc = Process.GetProcessById(pid)) {
+                pName = proc.ProcessName;
+                winTitle = proc.MainWindowTitle;
+            }
+        } catch {}
+
+        pidCache[pid] = new PidCacheEntry {
+            ProcessName = pName,
+            MainWindowTitle = winTitle,
+            ExpiresAtTicks = now + PidCacheTtlTicks
+        };
+
+        if (now >= nextPidPruneTicks && pidCache.Count > 32) {
+            nextPidPruneTicks = now + PidCacheTtlTicks;
+            var expired = new List<int>();
+            foreach (var kv in pidCache) {
+                if (now >= kv.Value.ExpiresAtTicks) expired.Add(kv.Key);
+            }
+            for (int i = 0; i < expired.Count; i++) pidCache.Remove(expired[i]);
+        }
+
+        processName = pName;
+        mainWindowTitle = winTitle;
+    }
+
+    public static void GetMasterState(out float volume, out bool mute) {
+        volume = 0.5f;
+        mute = false;
+        IMMDeviceEnumerator enumerator = null;
         IMMDevice dev = null;
-        Marshal.ThrowExceptionForHR(enumerator.GetDefaultAudioEndpoint(0, 1, out dev));
         object obj = null;
-        var epvid = typeof(IAudioEndpointVolume).GUID;
-        Marshal.ThrowExceptionForHR(dev.Activate(ref epvid, 23, 0, out obj));
-        return obj as IAudioEndpointVolume;
+        try {
+            enumerator = new MMDeviceEnumeratorComObject() as IMMDeviceEnumerator;
+            if (enumerator == null) return;
+            if (enumerator.GetDefaultAudioEndpoint(0, 1, out dev) != 0 || dev == null) return;
+            var epvid = typeof(IAudioEndpointVolume).GUID;
+            if (dev.Activate(ref epvid, 23, 0, out obj) != 0 || obj == null) return;
+            var epv = obj as IAudioEndpointVolume;
+            if (epv == null) return;
+            float v = 0.5f;
+            bool m = false;
+            if (epv.GetMasterVolumeLevelScalar(out v) == 0) volume = v;
+            if (epv.GetMute(out m) == 0) mute = m;
+        } catch {}
+        finally {
+            ReleaseCom(obj);
+            ReleaseCom(dev);
+            ReleaseCom(enumerator);
+        }
     }
 
     public static float MasterVolume {
         get {
-            try {
-                float v = -1;
-                Marshal.ThrowExceptionForHR(GetMasterVol().GetMasterVolumeLevelScalar(out v));
-                return v;
-            } catch { return 0.5f; }
+            float v;
+            bool m;
+            GetMasterState(out v, out m);
+            return v;
         }
         set {
+            IMMDeviceEnumerator enumerator = null;
+            IMMDevice dev = null;
+            object obj = null;
             try {
-                Marshal.ThrowExceptionForHR(GetMasterVol().SetMasterVolumeLevelScalar(value, System.Guid.Empty));
+                enumerator = new MMDeviceEnumeratorComObject() as IMMDeviceEnumerator;
+                if (enumerator != null && enumerator.GetDefaultAudioEndpoint(0, 1, out dev) == 0 && dev != null) {
+                    var epvid = typeof(IAudioEndpointVolume).GUID;
+                    if (dev.Activate(ref epvid, 23, 0, out obj) == 0 && obj is IAudioEndpointVolume) {
+                        ((IAudioEndpointVolume)obj).SetMasterVolumeLevelScalar(value, System.Guid.Empty);
+                    }
+                }
             } catch {}
+            finally {
+                ReleaseCom(obj);
+                ReleaseCom(dev);
+                ReleaseCom(enumerator);
+            }
         }
     }
 
     public static bool MasterMute {
         get {
-            try {
-                bool m;
-                Marshal.ThrowExceptionForHR(GetMasterVol().GetMute(out m));
-                return m;
-            } catch { return false; }
+            float v;
+            bool m;
+            GetMasterState(out v, out m);
+            return m;
         }
         set {
+            IMMDeviceEnumerator enumerator = null;
+            IMMDevice dev = null;
+            object obj = null;
             try {
-                Marshal.ThrowExceptionForHR(GetMasterVol().SetMute(value, System.Guid.Empty));
+                enumerator = new MMDeviceEnumeratorComObject() as IMMDeviceEnumerator;
+                if (enumerator != null && enumerator.GetDefaultAudioEndpoint(0, 1, out dev) == 0 && dev != null) {
+                    var epvid = typeof(IAudioEndpointVolume).GUID;
+                    if (dev.Activate(ref epvid, 23, 0, out obj) == 0 && obj is IAudioEndpointVolume) {
+                        ((IAudioEndpointVolume)obj).SetMute(value, System.Guid.Empty);
+                    }
+                }
             } catch {}
+            finally {
+                ReleaseCom(obj);
+                ReleaseCom(dev);
+                ReleaseCom(enumerator);
+            }
         }
     }
 
     public static List<AudioProcessInfo> GetProcessAudioSessions() {
         var map = new Dictionary<int, AudioProcessInfo>();
+        IMMDeviceEnumerator enumerator = null;
+        IMMDeviceCollection coll = null;
         try {
-            var enumerator = new MMDeviceEnumeratorComObject() as IMMDeviceEnumerator;
-            IMMDeviceCollection coll = null;
-            if (enumerator.EnumAudioEndpoints(0, 1, out coll) != 0 || coll == null) return new List<AudioProcessInfo>();
+            enumerator = new MMDeviceEnumeratorComObject() as IMMDeviceEnumerator;
+            if (enumerator == null || enumerator.EnumAudioEndpoints(0, 1, out coll) != 0 || coll == null) return new List<AudioProcessInfo>();
             uint devCount = 0;
             coll.GetCount(out devCount);
 
             var asmGuid = typeof(IAudioSessionManager2).GUID;
 
             for (uint d = 0; d < devCount; d++) {
+                IMMDevice dev = null;
+                object obj = null;
+                IAudioSessionEnumerator sessionEnum = null;
                 try {
-                    IMMDevice dev = null;
                     if (coll.Item(d, out dev) != 0 || dev == null) continue;
-                    object obj = null;
                     if (dev.Activate(ref asmGuid, 23, 0, out obj) != 0 || obj == null) continue;
                     var asm = obj as IAudioSessionManager2;
                     if (asm == null) continue;
 
-                    IAudioSessionEnumerator sessionEnum = null;
                     if (asm.GetSessionEnumerator(out sessionEnum) != 0 || sessionEnum == null) continue;
                     int sCount = 0;
                     sessionEnum.GetCount(out sCount);
 
                     for (int s = 0; s < sCount; s++) {
+                        IAudioSessionControl c = null;
                         try {
-                            IAudioSessionControl c = null;
                             if (sessionEnum.GetSession(s, out c) != 0 || c == null) continue;
                             var c2 = c as IAudioSessionControl2;
                             if (c2 == null) continue;
@@ -208,15 +309,9 @@ public class CoreAudioNative {
 
                             int pIdInt = (int)pid;
                             if (!map.ContainsKey(pIdInt)) {
-                                string pName = "";
-                                string winTitle = "";
-                                try {
-                                    var proc = Process.GetProcessById(pIdInt);
-                                    pName = proc.ProcessName;
-                                    winTitle = proc.MainWindowTitle;
-                                } catch {
-                                    pName = "Process " + pid;
-                                }
+                                string pName;
+                                string winTitle;
+                                ResolveProcessMeta(pIdInt, out pName, out winTitle);
 
                                 map[pIdInt] = new AudioProcessInfo {
                                     ProcessId = pIdInt,
@@ -236,99 +331,139 @@ public class CoreAudioNative {
                                 }
                             }
                         } catch {}
+                        finally {
+                            ReleaseCom(c);
+                        }
                     }
                 } catch {}
+                finally {
+                    ReleaseCom(sessionEnum);
+                    ReleaseCom(obj);
+                    ReleaseCom(dev);
+                }
             }
         } catch {}
+        finally {
+            ReleaseCom(coll);
+            ReleaseCom(enumerator);
+        }
         return new List<AudioProcessInfo>(map.Values);
     }
 
     public static bool SetProcessVolume(int targetPid, float volumeLevel) {
+        IMMDeviceEnumerator enumerator = null;
+        IMMDeviceCollection coll = null;
         try {
-            var enumerator = new MMDeviceEnumeratorComObject() as IMMDeviceEnumerator;
-            IMMDeviceCollection coll = null;
-            if (enumerator.EnumAudioEndpoints(0, 1, out coll) != 0 || coll == null) return false;
+            enumerator = new MMDeviceEnumeratorComObject() as IMMDeviceEnumerator;
+            if (enumerator == null || enumerator.EnumAudioEndpoints(0, 1, out coll) != 0 || coll == null) return false;
             uint devCount = 0;
             coll.GetCount(out devCount);
             var asmGuid = typeof(IAudioSessionManager2).GUID;
             bool success = false;
 
             for (uint d = 0; d < devCount; d++) {
+                IMMDevice dev = null;
+                object obj = null;
+                IAudioSessionEnumerator sessionEnum = null;
                 try {
-                    IMMDevice dev = null;
                     if (coll.Item(d, out dev) != 0 || dev == null) continue;
-                    object obj = null;
                     if (dev.Activate(ref asmGuid, 23, 0, out obj) != 0 || obj == null) continue;
                     var asm = obj as IAudioSessionManager2;
                     if (asm == null) continue;
-                    IAudioSessionEnumerator sessionEnum = null;
                     if (asm.GetSessionEnumerator(out sessionEnum) != 0 || sessionEnum == null) continue;
                     int sCount = 0;
                     sessionEnum.GetCount(out sCount);
 
                     for (int s = 0; s < sCount; s++) {
                         IAudioSessionControl c = null;
-                        if (sessionEnum.GetSession(s, out c) != 0 || c == null) continue;
-                        var c2 = c as IAudioSessionControl2;
-                        if (c2 == null) continue;
-                        uint pid = 0;
-                        c2.GetProcessId(out pid);
-                        if ((int)pid == targetPid) {
-                            var sav = c as ISimpleAudioVolume;
-                            if (sav != null) {
-                                sav.SetMasterVolume(Math.Max(0.0f, Math.Min(1.0f, volumeLevel)), Guid.Empty);
-                                success = true;
+                        try {
+                            if (sessionEnum.GetSession(s, out c) != 0 || c == null) continue;
+                            var c2 = c as IAudioSessionControl2;
+                            if (c2 == null) continue;
+                            uint pid = 0;
+                            c2.GetProcessId(out pid);
+                            if ((int)pid == targetPid) {
+                                var sav = c as ISimpleAudioVolume;
+                                if (sav != null) {
+                                    sav.SetMasterVolume(Math.Max(0.0f, Math.Min(1.0f, volumeLevel)), Guid.Empty);
+                                    success = true;
+                                }
                             }
+                        } finally {
+                            ReleaseCom(c);
                         }
                     }
                 } catch {}
+                finally {
+                    ReleaseCom(sessionEnum);
+                    ReleaseCom(obj);
+                    ReleaseCom(dev);
+                }
             }
             return success;
         } catch { return false; }
+        finally {
+            ReleaseCom(coll);
+            ReleaseCom(enumerator);
+        }
     }
 
     public static bool SetProcessMute(int targetPid, bool mute) {
+        IMMDeviceEnumerator enumerator = null;
+        IMMDeviceCollection coll = null;
         try {
-            var enumerator = new MMDeviceEnumeratorComObject() as IMMDeviceEnumerator;
-            IMMDeviceCollection coll = null;
-            if (enumerator.EnumAudioEndpoints(0, 1, out coll) != 0 || coll == null) return false;
+            enumerator = new MMDeviceEnumeratorComObject() as IMMDeviceEnumerator;
+            if (enumerator == null || enumerator.EnumAudioEndpoints(0, 1, out coll) != 0 || coll == null) return false;
             uint devCount = 0;
             coll.GetCount(out devCount);
             var asmGuid = typeof(IAudioSessionManager2).GUID;
             bool success = false;
 
             for (uint d = 0; d < devCount; d++) {
+                IMMDevice dev = null;
+                object obj = null;
+                IAudioSessionEnumerator sessionEnum = null;
                 try {
-                    IMMDevice dev = null;
                     if (coll.Item(d, out dev) != 0 || dev == null) continue;
-                    object obj = null;
                     if (dev.Activate(ref asmGuid, 23, 0, out obj) != 0 || obj == null) continue;
                     var asm = obj as IAudioSessionManager2;
                     if (asm == null) continue;
-                    IAudioSessionEnumerator sessionEnum = null;
                     if (asm.GetSessionEnumerator(out sessionEnum) != 0 || sessionEnum == null) continue;
                     int sCount = 0;
                     sessionEnum.GetCount(out sCount);
 
                     for (int s = 0; s < sCount; s++) {
                         IAudioSessionControl c = null;
-                        if (sessionEnum.GetSession(s, out c) != 0 || c == null) continue;
-                        var c2 = c as IAudioSessionControl2;
-                        if (c2 == null) continue;
-                        uint pid = 0;
-                        c2.GetProcessId(out pid);
-                        if ((int)pid == targetPid) {
-                            var sav = c as ISimpleAudioVolume;
-                            if (sav != null) {
-                                sav.SetMute(mute, Guid.Empty);
-                                success = true;
+                        try {
+                            if (sessionEnum.GetSession(s, out c) != 0 || c == null) continue;
+                            var c2 = c as IAudioSessionControl2;
+                            if (c2 == null) continue;
+                            uint pid = 0;
+                            c2.GetProcessId(out pid);
+                            if ((int)pid == targetPid) {
+                                var sav = c as ISimpleAudioVolume;
+                                if (sav != null) {
+                                    sav.SetMute(mute, Guid.Empty);
+                                    success = true;
+                                }
                             }
+                        } finally {
+                            ReleaseCom(c);
                         }
                     }
                 } catch {}
+                finally {
+                    ReleaseCom(sessionEnum);
+                    ReleaseCom(obj);
+                    ReleaseCom(dev);
+                }
             }
             return success;
         } catch { return false; }
+        finally {
+            ReleaseCom(coll);
+            ReleaseCom(enumerator);
+        }
     }
 }
 
@@ -365,8 +500,67 @@ public static class StdinListener {
 # 2. Async WinRT helper
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $asTaskGeneric = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
-    $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+    $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -like 'IAsyncOperation*'
 } | Select-Object -First 1
+
+$asStreamMethod = [System.IO.WindowsRuntimeStreamExtensions].GetMethods() | Where-Object {
+    $_.Name -eq 'AsStream' -and $_.GetParameters().Count -eq 1
+} | Select-Object -First 1
+
+$script:sha256Hasher = [System.Security.Cryptography.SHA256]::Create()
+$script:sentArtCache = @{}
+
+function Read-ThumbnailPayload($cacheKey, $props) {
+    if ($null -eq $props -or $null -eq $props.Thumbnail) {
+        return $null
+    }
+    if ($script:sentArtCache.ContainsKey($cacheKey)) {
+        return @{
+            hash = $script:sentArtCache[$cacheKey]
+            base64 = $null
+        }
+    }
+
+    $st = $null
+    $net = $null
+    $ms = $null
+    try {
+        $st = Wait-Op ($props.Thumbnail.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType])
+        if ($null -eq $st) { return $null }
+        $net = $asStreamMethod.Invoke($null, @($st))
+        if ($null -eq $net) { return $null }
+        $ms = New-Object System.IO.MemoryStream
+        $buf = New-Object byte[] 65536
+        $totalRead = 0
+        while (($read = $net.Read($buf, 0, $buf.Length)) -gt 0) {
+            $totalRead += $read
+            if ($totalRead -gt 2097152) { break }
+            $ms.Write($buf, 0, $read)
+        }
+        $bytes = $ms.ToArray()
+        if ($bytes.Length -lt 16) { return $null }
+        $hashBytes = $script:sha256Hasher.ComputeHash($bytes)
+        $hash = ([BitConverter]::ToString($hashBytes)).Replace("-", "").ToLowerInvariant().Substring(0, 24)
+        $b64 = [Convert]::ToBase64String($bytes)
+        $script:sentArtCache[$cacheKey] = $hash
+        return @{
+            hash = $hash
+            base64 = $b64
+        }
+    } catch {
+        return $null
+    } finally {
+        if ($null -ne $ms) { try { $ms.Dispose() } catch {} }
+        if ($null -ne $net) { try { $net.Dispose() } catch {} }
+        if ($null -ne $st) {
+            try {
+                if ([System.Runtime.InteropServices.Marshal]::IsComObject($st)) {
+                    [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($st)
+                }
+            } catch {}
+        }
+    }
+}
 
 function Wait-Op($op, $type) {
     if ($null -eq $op) { return $null }
@@ -435,6 +629,7 @@ function Send-State() {
         }
 
         # Step B: Enumerate Windows GSMTC Media Sessions
+        $seenArtKeys = [System.Collections.Generic.HashSet[string]]::new()
         if ($null -ne $mgr) {
             $rawSessions = $mgr.GetSessions()
             $sessionIndex = 0
@@ -487,17 +682,23 @@ function Send-State() {
                     }
 
                     $appName = Get-FriendlyAppName $appId
-                    $title = if ($props -and $props.Title -and $props.Title.Trim().Length -gt 0) { $props.Title } else { "Active Playback" }
-                    $artist = if ($props -and $props.Artist -and $props.Artist.Trim().Length -gt 0) { $props.Artist } else { $appName }
-                    $album = if ($props -and $props.AlbumTitle) { $props.AlbumTitle } else { "" }
+                    $title = if ($props -and $props.Title -and $props.Title.Trim().Length -gt 0) { $props.Title.Trim() } else { "Active Playback" }
+                    $artist = if ($props -and $props.Artist -and $props.Artist.Trim().Length -gt 0) { $props.Artist.Trim() } else { "" }
+                    $album = if ($props -and $props.AlbumTitle) { $props.AlbumTitle.Trim() } else { "" }
+
+                    $artKey = "$sessionId|$title|$artist|$album"
+                    $thumbPayload = Read-ThumbnailPayload $artKey $props
+                    if ($null -ne $thumbPayload) {
+                        [void]$seenArtKeys.Add($artKey)
+                    }
 
                     $ctrl = if ($info) { $info.Controls } else { $null }
-                    $canPlay = $true
-                    $canPause = $true
-                    $canNext = if ($ctrl) { [bool]$ctrl.IsNextEnabled } else { $true }
-                    $canPrev = if ($ctrl) { [bool]$ctrl.IsPreviousEnabled } else { $true }
-                    $canToggle = $true
-                    $canSeek = ($dur -gt 0)
+                    $canPlay = if ($ctrl) { [bool]$ctrl.IsPlayEnabled -or [bool]$ctrl.IsPlayPauseToggleEnabled } else { $true }
+                    $canPause = if ($ctrl) { [bool]$ctrl.IsPauseEnabled -or [bool]$ctrl.IsPlayPauseToggleEnabled } else { $true }
+                    $canNext = if ($ctrl) { [bool]$ctrl.IsNextEnabled } else { $false }
+                    $canPrev = if ($ctrl) { [bool]$ctrl.IsPreviousEnabled } else { $false }
+                    $canToggle = $canPlay -or $canPause
+                    $canSeek = ($dur -gt 0) -and (-not $ctrl -or $ctrl.IsPlaybackPositionEnabled -ne $false)
 
                     # Match with audio session for per-app volume and audio peak
                     $matchedPid = $null
@@ -539,6 +740,8 @@ function Send-State() {
                         title = $title
                         artist = $artist
                         album = $album
+                        thumbnailHash = if ($thumbPayload) { $thumbPayload.hash } else { $null }
+                        thumbnailBase64 = if ($thumbPayload) { $thumbPayload.base64 } else { $null }
                         status = $statusStr
                         isPlaying = $isPlaying
                         positionSec = $pos
@@ -565,6 +768,8 @@ function Send-State() {
                         title = $title
                         artist = $artist
                         album = $album
+                        thumbnailHash = if ($thumbPayload) { $thumbPayload.hash } else { $null }
+                        thumbnailBase64 = if ($thumbPayload) { $thumbPayload.base64 } else { $null }
                         status = $statusStr
                         isPlaying = $isPlaying
                         isAudioActive = ($isPlaying -or $peak -gt 0.001)
@@ -585,6 +790,12 @@ function Send-State() {
                     })
                 } catch {}
             }
+        }
+
+        # Prune closed session thumbnail hashes so memory stays bounded
+        $staleKeys = @($script:sentArtCache.Keys | Where-Object { -not $seenArtKeys.Contains($_) })
+        foreach ($sk in $staleKeys) {
+            $script:sentArtCache.Remove($sk)
         }
 
         # Step C: Detect applications beyond GSMTC (Windows Core Audio Sessions)
@@ -619,7 +830,7 @@ function Send-State() {
                     appId = $pa.ProcessName
                     appName = $appName
                     title = $cleanTitle
-                    artist = "Audio Session (No GSMTC)"
+                    artist = ""
                     album = ""
                     status = $status
                     isPlaying = $isProducingSound
@@ -642,9 +853,11 @@ function Send-State() {
             }
         }
 
-        # Read Windows Master System Volume
-        $volPercent = [Math]::Max(0, [Math]::Min(100, [Math]::Round([CoreAudioNative]::MasterVolume * 100)))
-        $isMuted = [CoreAudioNative]::MasterMute
+        # Read Windows Master System Volume + Mute in a single COM call
+        [float]$rawMasterVol = 0.5
+        [bool]$isMuted = $false
+        [CoreAudioNative]::GetMasterState([ref]$rawMasterVol, [ref]$isMuted)
+        $volPercent = [Math]::Max(0, [Math]::Min(100, [Math]::Round($rawMasterVol * 100)))
 
         # Primary session for backward compatibility
         $primary = $null
@@ -693,6 +906,8 @@ function Send-State() {
 Send-State
 
 $lastCheck = [DateTime]::UtcNow
+$script:emitIntervalMs = 600
+$script:lastHadActiveSources = $false
 
 # 5. Main event / command processing loop
 while ($true) {
@@ -721,9 +936,15 @@ while ($true) {
             } elseif ($cmdRaw -match "^mute\s+(true|false|toggle)$") {
                 $action = "mute"
                 $val = $matches[1]
+            } elseif ($cmdRaw -match "^interval\s+(\d+)$") {
+                $action = "interval"
+                $val = [int]$matches[1]
             }
 
-            if ($action -eq "volume" -and $null -ne $val) {
+            if ($action -eq "interval" -and $null -ne $val) {
+                $script:emitIntervalMs = [Math]::Max(500, [Math]::Min(10000, [int]$val))
+                continue
+            } elseif ($action -eq "volume" -and $null -ne $val) {
                 $newVol = [Math]::Max([float]0.0, [Math]::Min([float]1.0, [float]($val / 100.0)))
                 [CoreAudioNative]::MasterVolume = $newVol
                 $handledCmd = $true
@@ -750,11 +971,25 @@ while ($true) {
                 $targetSession = $null
 
                 if ($targetSessionId) {
+                    $appCounts = @{}
                     foreach ($s in $allSessions) {
                         $appId = $s.SourceAppUserModelId
-                        if ($appId -eq $targetSessionId -or $targetSessionId.StartsWith($appId)) {
+                        if ([string]::IsNullOrWhiteSpace($appId)) { continue }
+                        $cnt = if ($appCounts.ContainsKey($appId)) { $appCounts[$appId] + 1 } else { 1 }
+                        $appCounts[$appId] = $cnt
+                        $computedId = if ($cnt -gt 1) { "$appId-$cnt" } else { $appId }
+                        if ($computedId -eq $targetSessionId) {
                             $targetSession = $s
                             break
+                        }
+                    }
+                    if ($null -eq $targetSession) {
+                        foreach ($s in $allSessions) {
+                            $appId = $s.SourceAppUserModelId
+                            if ($appId -and ($appId -eq $targetSessionId -or $targetSessionId.StartsWith($appId))) {
+                                $targetSession = $s
+                                break
+                            }
                         }
                     }
                 }
@@ -808,9 +1043,9 @@ while ($true) {
                                 $skipped = [bool](Wait-Op $op ([System.Boolean]))
                             } catch {}
                         }
-                        if (-not $skipped) {
+                        if (-not $skipped -and $dur -gt 0) {
                             $targetPos = $pos + 10
-                            if ($dur -gt 0 -and $targetPos -gt $dur) { $targetPos = $dur }
+                            if ($targetPos -gt $dur) { $targetPos = $dur }
                             $ticks = [long]($targetPos * 10000000)
                             try {
                                 $op = $targetSession.TryChangePlaybackPositionAsync($ticks)
@@ -826,7 +1061,7 @@ while ($true) {
                                 $skipped = [bool](Wait-Op $op ([System.Boolean]))
                             } catch {}
                         }
-                        if (-not $skipped) {
+                        if (-not $skipped -and $dur -gt 0) {
                             $targetPos = [Math]::Max(0, $pos - 10)
                             $ticks = [long]($targetPos * 10000000)
                             try {
@@ -835,7 +1070,7 @@ while ($true) {
                             } catch {}
                         }
                         $handledCmd = $true
-                    } elseif ($action -eq "seek" -and $null -ne $val) {
+                    } elseif ($action -eq "seek" -and $null -ne $val -and $dur -gt 0) {
                         $targetPos = [Math]::Max(0, [float]$val)
                         if ($dur -gt 0 -and $targetPos -gt $dur) { $targetPos = $dur }
                         $ticks = [long]($targetPos * 10000000)
@@ -861,12 +1096,13 @@ while ($true) {
         $needsImmediateEmit = $false
     }
 
-    # Emit status update: 600ms periodic for smooth real-time progress and meters
-    $interval = 600
+    # Adaptive periodic status emit
+    $interval = $script:emitIntervalMs
     if (([DateTime]::UtcNow - $lastCheck).TotalMilliseconds -ge $interval) {
         $lastCheck = [DateTime]::UtcNow
         Send-State
     }
 
-    [System.Threading.Thread]::Sleep(40)
+    $sleepMs = if ($script:emitIntervalMs -ge 2500) { 120 } elseif ($script:emitIntervalMs -ge 1200) { 80 } else { 40 }
+    [System.Threading.Thread]::Sleep($sleepMs)
 }
